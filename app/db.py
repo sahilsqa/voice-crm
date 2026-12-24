@@ -1,0 +1,160 @@
+"""SQLite connection management, schema initialization, and query helpers."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from app.config import get_db_path
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT,
+    company TEXT,
+    domain TEXT,
+    email TEXT,
+    phone TEXT,
+    city TEXT,
+    industry TEXT,
+    employees INTEGER,
+    revenue_inr INTEGER,
+    seniority TEXT,
+    title TEXT,
+    owner_rep TEXT,
+    source TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS deals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INT,
+    title TEXT,
+    stage TEXT,
+    amount INTEGER,
+    currency TEXT DEFAULT 'INR',
+    competitor TEXT,
+    source TEXT,
+    touches INTEGER DEFAULT 1,
+    reply_latency_hours REAL,
+    decision_maker INT DEFAULT 0,
+    won INT NULL,
+    closed_at TEXT NULL,
+    created_at TEXT,
+    next_step TEXT,
+    last_note TEXT
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INT,
+    deal_id INT,
+    rep TEXT,
+    body TEXT,
+    transcript TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS activities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INT,
+    customer_id INT,
+    title TEXT,
+    due_date TEXT,
+    status TEXT DEFAULT 'open',
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INT,
+    title TEXT,
+    start_at TEXT,
+    end_at TEXT,
+    attendees TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS enrichments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INT,
+    provider TEXT,
+    payload TEXT,
+    fetched_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    rep TEXT,
+    transcript TEXT,
+    payload TEXT,
+    status TEXT DEFAULT 'pending',
+    created_at TEXT,
+    confirmed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS predictions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INT,
+    probability REAL,
+    tier TEXT,
+    drivers TEXT,
+    similar TEXT,
+    engine TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS prep_briefs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INT,
+    engine TEXT,
+    payload TEXT,
+    deal_snapshot TEXT,
+    created_at TEXT
+);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def connect(db_path: Path | None = None) -> sqlite3.Connection:
+    target = db_path or get_db_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=OFF;")
+    return conn
+
+
+@contextmanager
+def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    conn = connect(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db(db_path: Path | None = None) -> None:
+    with get_conn(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+
+
+def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return dict(row)
+
+
+def rows_to_dicts(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    return [dict(r) for r in rows]

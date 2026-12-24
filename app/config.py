@@ -1,0 +1,99 @@
+"""Environment configuration and engine detection.
+
+All environment lookups go through this module. Secret values are never logged.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env", override=False)
+
+STAGES: list[str] = [
+    "new",
+    "contacted",
+    "qualified",
+    "proposal",
+    "negotiation",
+    "won",
+    "lost",
+]
+
+
+def get_port() -> int:
+    raw = os.environ.get("PORT", "3012").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return 3012
+
+
+def get_db_path() -> Path:
+    raw = os.environ.get("DB_PATH", "").strip()
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (BASE_DIR / p)
+    return BASE_DIR / "data" / "app.db"
+
+
+def get_model_path() -> Path:
+    raw = os.environ.get("MODEL_PATH", "").strip()
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (BASE_DIR / p)
+    return BASE_DIR / "app" / "model.joblib"
+
+
+def get_seed_customers_path() -> Path:
+    raw = os.environ.get("SEED_CUSTOMERS_PATH", "").strip()
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (BASE_DIR / p)
+    return BASE_DIR / "data" / "seed_customers.json"
+
+
+def get_history_deals_path() -> Path:
+    raw = os.environ.get("HISTORY_DEALS_PATH", "").strip()
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (BASE_DIR / p)
+    return BASE_DIR / "data" / "history_deals.csv"
+
+
+def get_gemini_api_key() -> str:
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def get_gemini_model() -> str:
+    return os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+
+
+def get_fallback_api_key() -> str:
+    return os.environ.get("FALLBACK_API_KEY", "").strip()
+
+
+def get_fallback_base_url() -> str:
+    url = os.environ.get("FALLBACK_BASE_URL", "https://api.deepseek.com").strip()
+    return (url or "https://api.deepseek.com").rstrip("/")
+
+
+def get_fallback_model() -> str:
+    return os.environ.get("FALLBACK_MODEL", "deepseek-chat").strip() or "deepseek-chat"
+
+
+def get_apollo_api_key() -> str:
+    return os.environ.get("APOLLO_API_KEY", "").strip()
+
+
+def detect_engines() -> dict[str, str]:
+    """Return active engine names for /api/health (never exposes keys)."""
+    has_gemini = bool(get_gemini_api_key())
+    has_apollo = bool(get_apollo_api_key())
+    return {
+        "llm": "gemini" if has_gemini else "fallback",
+        "stt": "gemini" if has_gemini else "none",
+        "enrich": "apollo" if has_apollo else "mock-apollo",
+    }

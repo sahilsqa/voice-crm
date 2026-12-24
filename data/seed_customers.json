@@ -1,0 +1,1035 @@
+[
+  {
+    "id": 1,
+    "name": "Rakesh Sharma",
+    "company": "Acme Traders",
+    "domain": "acmetraders.in",
+    "email": "rakesh@acmetraders.in",
+    "phone": "+91-98110-44210",
+    "city": "Delhi",
+    "industry": "trading",
+    "employees": 12,
+    "revenue_inr": 28000000,
+    "seniority": "owner",
+    "title": "Managing Partner",
+    "owner_rep": "Priya",
+    "source": "field_visit",
+    "initial_deal": {
+      "title": "Annual Field Sales Plan",
+      "stage": "qualified",
+      "amount": 15000,
+      "competitor": null,
+      "touches": 2,
+      "reply_latency_hours": 4.5,
+      "decision_maker": 1,
+      "next_step": "Share commercial proposal",
+      "last_note": "Rakesh confirmed need for mobile visit logging for 8 field reps."
+    },
+    "initial_notes": [
+      {
+        "rep": "Priya",
+        "body": "Visited Okhla godown and met Rakesh Sharma. Team currently tracks dealer orders on WhatsApp groups.",
+        "transcript": "Met Rakesh at Okhla office, they track everything on WhatsApp right now."
+      },
+      {
+        "rep": "Priya",
+        "body": "Completed short mobile demo with Rakesh. He liked voice capture in Hindi-English mix.",
+        "transcript": "Did a quick 15 minute phone demo for Rakesh, he liked the voice notes feature."
+      }
+    ],
+    "profile": {
+      "industry": "trading",
+      "employees": 12,
+      "revenue_inr": 28000000,
+      "city": "Delhi",
+      "founded": 2016,
+      "tech": [
+        "Tally Prime",
+        "WhatsApp Business",
+        "IndiaMART"
+      ],
+      "contact_title": "Managing Partner",
+      "seniority": "owner",
+      "signals": [
+        "Expanding NCR dealer network",
+        "Hiring 2 field executives"
+      ],
+      "description": "Wholesale electrical and hardware distributor serving 180+ retailers across Delhi NCR."
+    }
+  },
+  {
+    "id": 2,
+    "name": "Rakesh Kumar",
+    "company": "Balaji Hardware",
+    "domain": "balajihardware.co.in",
+    "email": "rakesh.k@balajihardware.co.in",
+    "phone": "+91-98290-11823",
+    "city": "Jaipur",
+    "industry": "trading",
+    "employees": 18,
+    "revenue_inr": 35000000,
+    "seniority": "owner",
+    "title": "Proprietor",
+    "owner_rep": "Priya",
+    "source": "trade_show",
+    "initial_deal": {
+      "title": "Starter Distributor Pack",
+      "stage": "contacted",
+      "amount": 18000,
+      "competitor": null,
+      "touches": 1,
+      "reply_latency_hours": 11.0,
+      "decision_maker": 1,
+      "next_step": "Book discovery call",
+      "last_note": "Met at Jaipur hardware expo; requested brochure."
+    },
+    "profile": {
+      "industry": "trading",
+      "employees": 18,
+      "revenue_inr": 35000000,
+      "city": "Jaipur",
+      "founded": 2014,
+      "tech": [
+        "Vyapar",
+        "WhatsApp Business"
+      ],
+      "contact_title": "Proprietor",
+      "seniority": "owner",
+      "signals": [
+        "Opened second warehouse in Sitapura"
+      ],
+      "description": "Regional distributor of industrial fasteners, tools, and plumbing fittings in Rajasthan."
+    }
+  },
+  {
+    "id": 3,
+    "name": "Meera Iyer",
+    "company": "Lumina Interiors",
+    "domain": "luminainteriors.in",
+    "email": "meera@luminainteriors.in",
+    "phone": "+91-98450-77231",
+    "city": "Bengaluru",
+    "industry": "interior_design",
+    "employees": 40,
+    "revenue_inr": 64000000,
+    "seniority": "owner",
+    "title": "Founder & Principal Architect",
+    "owner_rep": "Priya",
+    "source": "referral",
+    "initial_deal": {
+      "title": "Studio CRM Annual Plan",
+      "stage": "proposal",
+      "amount": 15000,
+      "competitor": null,
+      "touches": 2,
+      "reply_latency_hours": 3.5,
+      "decision_maker": 1,
+      "next_step": "Review site-visit workflow",
+      "last_note": "Sent 15-seat annual proposal after showroom walkthrough."
+    },
+    "profile": {
+      "industry": "interior_design",
+      "employees": 40,
+      "revenue_inr": 64000000,
+      "city": "Bengaluru",
+      "founded": 2018,
+      "tech": [
+        "Shopify",
+        "Zoho Books",
+        "Google Workspace"
+      ],
+      "contact_title": "Founder & Principal Architect",
+      "seniority": "owner",
+      "signals": [
+        "Hiring 3 project sales consultants",
+        "Launched modular kitchen studio in Indiranagar"
+      ],
+      "description": "Turnkey commercial and residential interior design studio operating across Bengaluru and Mysuru."
+    }
+  },
+  {
+    "id": 4,
+    "name": "S. Kumar",
+    "company": "Kumar & Sons",
+    "domain": "kumarandsons.in",
+    "email": "skumar@kumarandsons.in",
+    "phone": "+91-98422-33901",
+    "city": "Coimbatore",
+    "industry": "manufacturing",
+    "employees": 120,
+    "revenue_inr": 185000000,
+    "seniority": "director",
+    "title": "Director - Commercial",
+    "owner_rep": "Arjun",
+    "source": "inbound",
+    "initial_deal": {
+      "title": "Enterprise Field Rep Rollout",
+      "stage": "negotiation",
+      "amount": 85000,
+      "competitor": "Zoho CRM",
+      "touches": 5,
+      "reply_latency_hours": 22.0,
+      "decision_maker": 1,
+      "next_step": "IT integration sign-off",
+      "last_note": "Negotiating annual billing terms against Zoho bundle."
+    },
+    "profile": {
+      "industry": "manufacturing",
+      "employees": 120,
+      "revenue_inr": 185000000,
+      "city": "Coimbatore",
+      "founded": 2005,
+      "tech": [
+        "SAP Business One",
+        "Microsoft 365"
+      ],
+      "contact_title": "Director - Commercial",
+      "seniority": "director",
+      "signals": [
+        "Evaluating ERP-linked field reporting"
+      ],
+      "description": "Precision pump and motor component manufacturer supplying OEMs across Tamil Nadu and Kerala."
+    }
+  },
+  {
+    "id": 5,
+    "name": "Ananya Deshmukh",
+    "company": "Sahyadri Logistics",
+    "domain": "sahyadrilogistics.com",
+    "email": "ananya@sahyadrilogistics.com",
+    "phone": "+91-98220-55109",
+    "city": "Pune",
+    "industry": "logistics",
+    "employees": 65,
+    "revenue_inr": 92000000,
+    "seniority": "vp",
+    "title": "VP Sales & Fleet Partnerships",
+    "owner_rep": "Priya",
+    "source": "referral",
+    "initial_deal": {
+      "title": "Key Account Field Copilot",
+      "stage": "proposal",
+      "amount": 42000,
+      "competitor": null,
+      "touches": 3,
+      "reply_latency_hours": 6.0,
+      "decision_maker": 1,
+      "next_step": "Pilot with 12 Pune reps",
+      "last_note": "Ananya approved pilot scope; awaiting finance PO."
+    },
+    "profile": {
+      "industry": "logistics",
+      "employees": 65,
+      "revenue_inr": 92000000,
+      "city": "Pune",
+      "founded": 2017,
+      "tech": [
+        "Google Workspace",
+        "Tally Prime",
+        "GPS FleetTrack"
+      ],
+      "contact_title": "VP Sales & Fleet Partnerships",
+      "seniority": "vp",
+      "signals": [
+        "Added cold-chain corridor Pune-Mumbai"
+      ],
+      "description": "B2B regional freight and cold-chain logistics operator serving pharma and food brands."
+    }
+  },
+  {
+    "id": 6,
+    "name": "Ananya Patel",
+    "company": "Narmada Packaging",
+    "domain": "narmadapack.in",
+    "email": "ananya.p@narmadapack.in",
+    "phone": "+91-98250-61042",
+    "city": "Ahmedabad",
+    "industry": "manufacturing",
+    "employees": 34,
+    "revenue_inr": 48000000,
+    "seniority": "owner",
+    "title": "Co-Founder",
+    "owner_rep": "Arjun",
+    "source": "whatsapp",
+    "initial_deal": {
+      "title": "Growth Team CRM",
+      "stage": "qualified",
+      "amount": 24000,
+      "competitor": null,
+      "touches": 2,
+      "reply_latency_hours": 5.5,
+      "decision_maker": 1,
+      "next_step": "Demo quotation tracking",
+      "last_note": "Interested in voice-to-quote follow-ups."
+    },
+    "profile": {
+      "industry": "manufacturing",
+      "employees": 34,
+      "revenue_inr": 48000000,
+      "city": "Ahmedabad",
+      "founded": 2019,
+      "tech": [
+        "Tally Prime",
+        "IndiaMART"
+      ],
+      "contact_title": "Co-Founder",
+      "seniority": "owner",
+      "signals": [
+        "Commissioned corrugated box line"
+      ],
+      "description": "Custom corrugated and FMCG carton manufacturer serving Gujarat D2C and food exporters."
+    }
+  },
+  {
+    "id": 7,
+    "name": "Vikram Malhotra",
+    "company": "NorthStar Meditech",
+    "domain": "northstarmed.in",
+    "email": "vikram@northstarmed.in",
+    "phone": "+91-98102-88412",
+    "city": "Gurugram",
+    "industry": "healthcare",
+    "employees": 48,
+    "revenue_inr": 110000000,
+    "seniority": "director",
+    "title": "Sales Director",
+    "owner_rep": "Priya",
+    "source": "inbound",
+    "initial_deal": {
+      "title": "Territory Rep Voice Suite",
+      "stage": "negotiation",
+      "amount": 54000,
+      "competitor": "Freshsales",
+      "touches": 3,
+      "reply_latency_hours": 7.5,
+      "decision_maker": 1,
+      "next_step": "Finalize annual discount",
+      "last_note": "Vikram wants quick hospital visit summaries after doctor calls."
+    },
+    "profile": {
+      "industry": "healthcare",
+      "employees": 48,
+      "revenue_inr": 110000000,
+      "city": "Gurugram",
+      "founded": 2015,
+      "tech": [
+        "Zoho Books",
+        "HubSpot Free"
+      ],
+      "contact_title": "Sales Director",
+      "seniority": "director",
+      "signals": [
+        "Hiring 5 hospital territory reps"
+      ],
+      "description": "Diagnostic equipment and clinic consumables distributor covering North India hospitals."
+    }
+  },
+  {
+    "id": 8,
+    "name": "Harish Nair",
+    "company": "Malabar Spice Exports",
+    "domain": "malabarspice.in",
+    "email": "harish@malabarspice.in",
+    "phone": "+91-98470-29115",
+    "city": "Kochi",
+    "industry": "food_processing",
+    "employees": 90,
+    "revenue_inr": 145000000,
+    "seniority": "manager",
+    "title": "National Sales Manager",
+    "owner_rep": "Arjun",
+    "source": "trade_show",
+    "initial_deal": {
+      "title": "Odoo Voice Connector",
+      "stage": "contacted",
+      "amount": 65000,
+      "competitor": "LeadSquared",
+      "touches": 4,
+      "reply_latency_hours": 38.0,
+      "decision_maker": 0,
+      "next_step": "Get MD join next call",
+      "last_note": "Harish likes it but needs MD budget sign-off."
+    },
+    "profile": {
+      "industry": "food_processing",
+      "employees": 90,
+      "revenue_inr": 145000000,
+      "city": "Kochi",
+      "founded": 2011,
+      "tech": [
+        "Odoo Community",
+        "Tally Prime"
+      ],
+      "contact_title": "National Sales Manager",
+      "seniority": "manager",
+      "signals": [
+        "Expanding HoReCa distribution"
+      ],
+      "description": "Processor and B2B supplier of bulk spices, oleoresins, and private-label seasonings."
+    }
+  },
+  {
+    "id": 9,
+    "name": "Deepak Agarwal",
+    "company": "Shreeji Steel & Tubes",
+    "domain": "shreejisteel.in",
+    "email": "deepak@shreejisteel.in",
+    "phone": "+91-98300-41209",
+    "city": "Kolkata",
+    "industry": "trading",
+    "employees": 25,
+    "revenue_inr": 76000000,
+    "seniority": "owner",
+    "title": "Managing Partner",
+    "owner_rep": "Priya",
+    "source": "field_visit",
+    "initial_deal": {
+      "title": "Dealer Visit Tracker",
+      "stage": "proposal",
+      "amount": 22000,
+      "competitor": null,
+      "touches": 2,
+      "reply_latency_hours": 5.0,
+      "decision_maker": 1,
+      "next_step": "Walk partner through mobile UI",
+      "last_note": "Very keen on zero-typing visit notes."
+    },
+    "profile": {
+      "industry": "trading",
+      "employees": 25,
+      "revenue_inr": 76000000,
+      "city": "Kolkata",
+      "founded": 2013,
+      "tech": [
+        "Tally Prime",
+        "WhatsApp Business"
+      ],
+      "contact_title": "Managing Partner",
+      "seniority": "owner",
+      "signals": [
+        "Adding structural pipe depot in Howrah"
+      ],
+      "description": "B2B steel pipes and structural stockist supplying fabrication contractors in East India."
+    }
+  },
+  {
+    "id": 10,
+    "name": "Kavita Reddy",
+    "company": "Deccan CloudWorks",
+    "domain": "deccancloud.io",
+    "email": "kavita@deccancloud.io",
+    "phone": "+91-98490-65320",
+    "city": "Hyderabad",
+    "industry": "it_services",
+    "employees": 55,
+    "revenue_inr": 88000000,
+    "seniority": "vp",
+    "title": "VP Growth",
+    "owner_rep": "Arjun",
+    "source": "inbound",
+    "initial_deal": {
+      "title": "Partner Sales Team License",
+      "stage": "qualified",
+      "amount": 36000,
+      "competitor": null,
+      "touches": 2,
+      "reply_latency_hours": 4.0,
+      "decision_maker": 1,
+      "next_step": "Technical webhook review",
+      "last_note": "Evaluating for 10 outbound account executives."
+    },
+    "profile": {
+      "industry": "it_services",
+      "employees": 55,
+      "revenue_inr": 88000000,
+      "city": "Hyderabad",
+      "founded": 2020,
+      "tech": [
+        "Google Workspace",
+        "Slack",
+        "Notion"
+      ],
+      "contact_title": "VP Growth",
+      "seniority": "vp",
+      "signals": [
+        "Scaling SMB ERP implementation practice"
+      ],
+      "description": "Managed cloud and Odoo implementation partner serving mid-market manufacturers."
+    }
+  },
+  {
+    "id": 11,
+    "name": "Rohit Joshi",
+    "company": "Malwa Agro Inputs",
+    "domain": "malwaagro.in",
+    "email": "rohit@malwaagro.in",
+    "phone": "+91-98260-71984",
+    "city": "Indore",
+    "industry": "retail",
+    "employees": 160,
+    "revenue_inr": 210000000,
+    "seniority": "manager",
+    "title": "Regional Operations Manager",
+    "owner_rep": "Priya",
+    "source": "field_visit",
+    "initial_deal": {
+      "title": "Field Agronomy Rep App",
+      "stage": "new",
+      "amount": 115000,
+      "competitor": "LeadSquared",
+      "touches": 6,
+      "reply_latency_hours": 46.0,
+      "decision_maker": 0,
+      "next_step": "Identify procurement head",
+      "last_note": "Slow responses from regional ops team."
+    },
+    "profile": {
+      "industry": "retail",
+      "employees": 160,
+      "revenue_inr": 210000000,
+      "city": "Indore",
+      "founded": 2009,
+      "tech": [
+        "Busy Accounting",
+        "Excel"
+      ],
+      "contact_title": "Regional Operations Manager",
+      "seniority": "manager",
+      "signals": [
+        "Seasonal kharif dealer push"
+      ],
+      "description": "Multi-district agri-input and drip irrigation retail chain across Madhya Pradesh."
+    }
+  },
+  {
+    "id": 12,
+    "name": "Farhan Shaikh",
+    "company": "Konkan ColdChain",
+    "domain": "konkancoldchain.in",
+    "email": "farhan@konkancoldchain.in",
+    "phone": "+91-98201-99341",
+    "city": "Mumbai",
+    "industry": "logistics",
+    "employees": 42,
+    "revenue_inr": 79000000,
+    "seniority": "owner",
+    "title": "Founder",
+    "owner_rep": "Priya",
+    "source": "referral",
+    "initial_deal": {
+      "title": "Fleet Sales Annual Plan",
+      "stage": "negotiation",
+      "amount": 32000,
+      "competitor": null,
+      "touches": 2,
+      "reply_latency_hours": 3.0,
+      "decision_maker": 1,
+      "next_step": "Send invoice for annual plan",
+      "last_note": "Verbal yes on 32k annual tier; confirming GST details."
+    },
+    "profile": {
+      "industry": "logistics",
+      "employees": 42,
+      "revenue_inr": 79000000,
+      "city": "Mumbai",
+      "founded": 2018,
+      "tech": [
+        "Shopify",
+        "Zoho Books",
+        "WhatsApp Business"
+      ],
+      "contact_title": "Founder",
+      "seniority": "owner",
+      "signals": [
+        "Signed 4 quick-commerce dark store contracts"
+      ],
+      "description": "Temperature-controlled urban distribution fleet serving Mumbai and Navi Mumbai."
+    }
+  },
+  {
+    "id": 13,
+    "name": "Neha Bansal",
+    "company": "Bansal TexMart",
+    "domain": "bansaltexmart.com",
+    "email": "neha@bansaltexmart.com",
+    "phone": "+91-98251-33018",
+    "city": "Surat",
+    "industry": "retail",
+    "employees": 28,
+    "revenue_inr": 54000000,
+    "seniority": "owner",
+    "title": "Partner",
+    "owner_rep": "Arjun",
+    "source": "whatsapp",
+    "initial_deal": {
+      "title": "Wholesale Buyer CRM",
+      "stage": "contacted",
+      "amount": 19500,
+      "competitor": "Interakt",
+      "touches": 3,
+      "reply_latency_hours": 18.0,
+      "decision_maker": 1,
+      "next_step": "Share textile case study",
+      "last_note": "Comparing WhatsApp tools vs voice CRM."
+    },
+    "profile": {
+      "industry": "retail",
+      "employees": 28,
+      "revenue_inr": 54000000,
+      "city": "Surat",
+      "founded": 2017,
+      "tech": [
+        "Shopify",
+        "Tally Prime"
+      ],
+      "contact_title": "Partner",
+      "seniority": "owner",
+      "signals": [
+        "Launching B2B wholesale catalogue"
+      ],
+      "description": "Wholesale synthetic and ethnic fabric supplier serving boutique retailers nationwide."
+    }
+  },
+  {
+    "id": 14,
+    "name": "Siddharth Menon",
+    "company": "Coromandel Equipments",
+    "domain": "coromandelequip.in",
+    "email": "siddharth@coromandelequip.in",
+    "phone": "+91-98400-51277",
+    "city": "Chennai",
+    "industry": "manufacturing",
+    "employees": 210,
+    "revenue_inr": 310000000,
+    "seniority": "junior",
+    "title": "Sales Coordinator",
+    "owner_rep": "Arjun",
+    "source": "inbound",
+    "initial_deal": {
+      "title": "National Service Sales Suite",
+      "stage": "new",
+      "amount": 165000,
+      "competitor": "Salesforce",
+      "touches": 5,
+      "reply_latency_hours": 52.0,
+      "decision_maker": 0,
+      "next_step": "Request intro to VP Sales",
+      "last_note": "Coordinator collecting vendor comparison matrix."
+    },
+    "profile": {
+      "industry": "manufacturing",
+      "employees": 210,
+      "revenue_inr": 310000000,
+      "city": "Chennai",
+      "founded": 2003,
+      "tech": [
+        "Oracle NetSuite",
+        "Microsoft Teams"
+      ],
+      "contact_title": "Sales Coordinator",
+      "seniority": "junior",
+      "signals": [
+        "Long procurement cycle"
+      ],
+      "description": "Industrial crane and material-handling equipment manufacturer in Ambattur."
+    }
+  },
+  {
+    "id": 15,
+    "name": "Pooja Kulkarni",
+    "company": "Aura Workspace Studio",
+    "domain": "auraworkspace.in",
+    "email": "pooja@auraworkspace.in",
+    "phone": "+91-98230-19844",
+    "city": "Pune",
+    "industry": "interior_design",
+    "employees": 22,
+    "revenue_inr": 39000000,
+    "seniority": "owner",
+    "title": "Principal Designer",
+    "owner_rep": "Priya",
+    "source": "referral",
+    "profile": {
+      "industry": "interior_design",
+      "employees": 22,
+      "revenue_inr": 39000000,
+      "city": "Pune",
+      "founded": 2019,
+      "tech": [
+        "Google Workspace",
+        "Canva",
+        "Zoho Invoice"
+      ],
+      "contact_title": "Principal Designer",
+      "seniority": "owner",
+      "signals": [
+        "Won 2 IT park fit-out contracts"
+      ],
+      "description": "Commercial office fit-out and acoustic interior specialist in Hinjewadi."
+    }
+  },
+  {
+    "id": 16,
+    "name": "Manish Tiwari",
+    "company": "Ganga Pharma Distributors",
+    "domain": "gangapharma.co.in",
+    "email": "manish@gangapharma.co.in",
+    "phone": "+91-98390-44512",
+    "city": "Lucknow",
+    "industry": "healthcare",
+    "employees": 36,
+    "revenue_inr": 68000000,
+    "seniority": "owner",
+    "title": "Managing Director",
+    "owner_rep": "Priya",
+    "source": "field_visit",
+    "profile": {
+      "industry": "healthcare",
+      "employees": 36,
+      "revenue_inr": 68000000,
+      "city": "Lucknow",
+      "founded": 2012,
+      "tech": [
+        "Marg ERP",
+        "WhatsApp Business"
+      ],
+      "contact_title": "Managing Director",
+      "seniority": "owner",
+      "signals": [
+        "Adding 400 chemist outlets in East UP"
+      ],
+      "description": "Pharmaceutical wholesale stockist serving retail chemists and nursing homes."
+    }
+  },
+  {
+    "id": 17,
+    "name": "Gaurav Chawla",
+    "company": "Sutlej Auto Parts",
+    "domain": "sutlejautoparts.in",
+    "email": "gaurav@sutlejautoparts.in",
+    "phone": "+91-98140-78231",
+    "city": "Chandigarh",
+    "industry": "manufacturing",
+    "employees": 75,
+    "revenue_inr": 120000000,
+    "seniority": "director",
+    "title": "Executive Director",
+    "owner_rep": "Arjun",
+    "source": "trade_show",
+    "profile": {
+      "industry": "manufacturing",
+      "employees": 75,
+      "revenue_inr": 120000000,
+      "city": "Chandigarh",
+      "founded": 2008,
+      "tech": [
+        "Tally Prime",
+        "AutoCAD"
+      ],
+      "contact_title": "Executive Director",
+      "seniority": "director",
+      "signals": [
+        "New tractor aftermarket line"
+      ],
+      "description": "Aftermarket clutch and brake assembly manufacturer serving North India distributors."
+    }
+  },
+  {
+    "id": 18,
+    "name": "Swati Chatterjee",
+    "company": "Hooghly Bakehouse Ingredients",
+    "domain": "hooghlybake.in",
+    "email": "swati@hooghlybake.in",
+    "phone": "+91-98310-66729",
+    "city": "Kolkata",
+    "industry": "food_processing",
+    "employees": 29,
+    "revenue_inr": 44000000,
+    "seniority": "owner",
+    "title": "Founder",
+    "owner_rep": "Priya",
+    "source": "whatsapp",
+    "profile": {
+      "industry": "food_processing",
+      "employees": 29,
+      "revenue_inr": 44000000,
+      "city": "Kolkata",
+      "founded": 2020,
+      "tech": [
+        "Shopify",
+        "Tally Prime"
+      ],
+      "contact_title": "Founder",
+      "seniority": "owner",
+      "signals": [
+        "Supplying 250+ artisanal bakeries"
+      ],
+      "description": "B2B bakery premix, cocoa, and specialty dairy supplier across Eastern India."
+    }
+  },
+  {
+    "id": 19,
+    "name": "Arvind Subramanian",
+    "company": "Cauvery Electricals",
+    "domain": "cauveryelectricals.in",
+    "email": "arvind@cauveryelectricals.in",
+    "phone": "+91-98410-22098",
+    "city": "Chennai",
+    "industry": "trading",
+    "employees": 19,
+    "revenue_inr": 41000000,
+    "seniority": "owner",
+    "title": "Proprietor",
+    "owner_rep": "Arjun",
+    "source": "field_visit",
+    "profile": {
+      "industry": "trading",
+      "employees": 19,
+      "revenue_inr": 41000000,
+      "city": "Chennai",
+      "founded": 2015,
+      "tech": [
+        "Zoho Books",
+        "WhatsApp Business"
+      ],
+      "contact_title": "Proprietor",
+      "seniority": "owner",
+      "signals": [
+        "Solar inverter distribution tie-up"
+      ],
+      "description": "Switchgear, solar inverter, and industrial cable distributor for MEP contractors."
+    }
+  },
+  {
+    "id": 20,
+    "name": "Prashant Hegde",
+    "company": "Netravati Agro Foods",
+    "domain": "netravatifoods.in",
+    "email": "prashant@netravatifoods.in",
+    "phone": "+91-98455-12087",
+    "city": "Bengaluru",
+    "industry": "food_processing",
+    "employees": 52,
+    "revenue_inr": 84000000,
+    "seniority": "vp",
+    "title": "VP Distribution",
+    "owner_rep": "Priya",
+    "source": "referral",
+    "profile": {
+      "industry": "food_processing",
+      "employees": 52,
+      "revenue_inr": 84000000,
+      "city": "Bengaluru",
+      "founded": 2016,
+      "tech": [
+        "Tally Prime",
+        "Google Sheets"
+      ],
+      "contact_title": "VP Distribution",
+      "seniority": "vp",
+      "signals": [
+        "Hiring modern-trade merchandisers"
+      ],
+      "description": "Cashew, filter coffee, and dry-fruit B2B processor supplying supermarkets and hotels."
+    }
+  },
+  {
+    "id": 21,
+    "name": "Nitin Gadkari-Desai",
+    "company": "Vidarbha Cotton & Yarn",
+    "domain": "vidarbhayarn.in",
+    "email": "nitin@vidarbhayarn.in",
+    "phone": "+91-98222-90411",
+    "city": "Nagpur",
+    "industry": "trading",
+    "employees": 15,
+    "revenue_inr": 59000000,
+    "seniority": "owner",
+    "title": "Partner",
+    "owner_rep": "Arjun",
+    "source": "field_visit",
+    "profile": {
+      "industry": "trading",
+      "employees": 15,
+      "revenue_inr": 59000000,
+      "city": "Nagpur",
+      "founded": 2014,
+      "tech": [
+        "Vyapar",
+        "WhatsApp Business"
+      ],
+      "contact_title": "Partner",
+      "seniority": "owner",
+      "signals": [
+        "Direct mill agency expansion"
+      ],
+      "description": "B2B yarn and grey cloth trading house connecting spinning mills with powerloom hubs."
+    }
+  },
+  {
+    "id": 22,
+    "name": "Shruti Mehta",
+    "company": "Baroda ChemLab Supplies",
+    "domain": "barodachemlab.in",
+    "email": "shruti@barodachemlab.in",
+    "phone": "+91-98240-55820",
+    "city": "Vadodara",
+    "industry": "healthcare",
+    "employees": 31,
+    "revenue_inr": 52000000,
+    "seniority": "owner",
+    "title": "Managing Partner",
+    "owner_rep": "Priya",
+    "source": "inbound",
+    "profile": {
+      "industry": "healthcare",
+      "employees": 31,
+      "revenue_inr": 52000000,
+      "city": "Vadodara",
+      "founded": 2017,
+      "tech": [
+        "Zoho Books",
+        "IndiaMART"
+      ],
+      "contact_title": "Managing Partner",
+      "seniority": "owner",
+      "signals": [
+        "Won QC lab annual rate contract"
+      ],
+      "description": "Laboratory glassware, reagents, and analytical instruments supplier for pharma QC labs."
+    }
+  },
+  {
+    "id": 23,
+    "name": "Karan Oberoi",
+    "company": "Noida FleetTech Solutions",
+    "domain": "noidafleettech.com",
+    "email": "karan@noidafleettech.com",
+    "phone": "+91-98118-30942",
+    "city": "Noida",
+    "industry": "it_services",
+    "employees": 44,
+    "revenue_inr": 71000000,
+    "seniority": "director",
+    "title": "Co-Founder & Sales Head",
+    "owner_rep": "Arjun",
+    "source": "referral",
+    "profile": {
+      "industry": "it_services",
+      "employees": 44,
+      "revenue_inr": 71000000,
+      "city": "Noida",
+      "founded": 2021,
+      "tech": [
+        "HubSpot",
+        "Slack",
+        "AWS"
+      ],
+      "contact_title": "Co-Founder & Sales Head",
+      "seniority": "director",
+      "signals": [
+        "10 field installation engineers added"
+      ],
+      "description": "IoT fuel-sensor and dashcam telematics vendor selling to commercial transport fleets."
+    }
+  },
+  {
+    "id": 24,
+    "name": "Rajeshwari Pillai",
+    "company": "Travancore Wellness Retail",
+    "domain": "travancorewellness.in",
+    "email": "rajeshwari@travancorewellness.in",
+    "phone": "+91-98471-88310",
+    "city": "Kochi",
+    "industry": "retail",
+    "employees": 64,
+    "revenue_inr": 95000000,
+    "seniority": "director",
+    "title": "Director - Franchise Sales",
+    "owner_rep": "Priya",
+    "source": "whatsapp",
+    "profile": {
+      "industry": "retail",
+      "employees": 64,
+      "revenue_inr": 95000000,
+      "city": "Kochi",
+      "founded": 2015,
+      "tech": [
+        "Shopify",
+        "Zoho Inventory"
+      ],
+      "contact_title": "Director - Franchise Sales",
+      "seniority": "director",
+      "signals": [
+        "Franchise expansion to 20 clinics"
+      ],
+      "description": "Ayurvedic pharmacy and wellness retail chain expanding via B2B franchise outlets."
+    }
+  },
+  {
+    "id": 25,
+    "name": "Abhishek Saxena",
+    "company": "Yamuna Industrial Safety",
+    "domain": "yamunasafety.in",
+    "email": "abhishek@yamunasafety.in",
+    "phone": "+91-98105-67219",
+    "city": "Delhi",
+    "industry": "trading",
+    "employees": 21,
+    "revenue_inr": 37000000,
+    "seniority": "owner",
+    "title": "Proprietor",
+    "owner_rep": "Priya",
+    "source": "field_visit",
+    "profile": {
+      "industry": "trading",
+      "employees": 21,
+      "revenue_inr": 37000000,
+      "city": "Delhi",
+      "founded": 2018,
+      "tech": [
+        "Tally Prime",
+        "IndiaMART"
+      ],
+      "contact_title": "Proprietor",
+      "seniority": "owner",
+      "signals": [
+        "Bidding on metro contractor PPE supply"
+      ],
+      "description": "PPE, fire-safety gear, and industrial footwear supplier for construction sites."
+    }
+  },
+  {
+    "id": 26,
+    "name": "Bhavesh Shah",
+    "company": "Zaveri Diamond Tools",
+    "domain": "zaveritools.in",
+    "email": "bhavesh@zaveritools.in",
+    "phone": "+91-98252-41907",
+    "city": "Surat",
+    "industry": "manufacturing",
+    "employees": 46,
+    "revenue_inr": 83000000,
+    "seniority": "owner",
+    "title": "Managing Partner",
+    "owner_rep": "Arjun",
+    "source": "trade_show",
+    "profile": {
+      "industry": "manufacturing",
+      "employees": 46,
+      "revenue_inr": 83000000,
+      "city": "Surat",
+      "founded": 2012,
+      "tech": [
+        "Tally Prime",
+        "WhatsApp Business"
+      ],
+      "contact_title": "Managing Partner",
+      "seniority": "owner",
+      "signals": [
+        "Exporting stone-cutting blades to UAE"
+      ],
+      "description": "Manufacturer of industrial diamond cutting blades and polishing consumables."
+    }
+  }
+]
