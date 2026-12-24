@@ -1,0 +1,228 @@
+"""FastAPI server for GroundVoice — HTTP API and static single-page application."""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import sys
+from contextlib import asynccontextmanager
+from typing import Any
+
+import uvicorn
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from app import crm, llm, planner, predict, prep, stt
+from app.config import BASE_DIR, detect_engines, get_db_path, get_port
+from app.db import get_conn, init_db, row_to_dict
+from app.models import ConfirmPlanRequest, NoteRequest, PrepBrief
+
+STATIC_DIR = BASE_DIR / "static"
+
+
+def _sync_uvicorn_port_from_env() -> None:
+    """Allow `PORT=4600 uvicorn app.main:app` (without --port) to honour PORT (default 3012)."""
+    if any(arg == "--port" or arg.startswith("--port=") for arg in sys.argv):
+        return
+    if "UVICORN_PORT" in os.environ:
+        return
+    target_port = get_port()
+    frame = inspect.currentframe()
+    try:
+        while frame is not None:
+            self_obj = frame.f_locals.get("self")
+            if isinstance(self_obj, uvicorn.Config):
+                self_obj.port = target_port
+            elif isinstance(self_obj, uvicorn.Server) and hasattr(self_obj, "config"):
+                self_obj.config.port = target_port
+            frame = frame.f_back
+    finally:
+        del frame
+
+
+_sync_uvicorn_port_from_env()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    _sync_uvicorn_port_from_env()
+    db_path = get_db_path()
+    init_db(db_path)
+    # Auto-seed default database when starting completely empty (e.g. fresh container volume)
+    if os.environ.get("AUTO_SEED", "1") != "0" and db_path == (BASE_DIR / "data" / "app.db"):
+        with get_conn(db_path) as conn:
+            cnt = int(conn.execute("SELECT COUNT(*) AS c FROM customers").fetchone()["c"])
+        if cnt == 0:
+            from scripts.seed import seed_db
+
+            seed_db(db_path=db_path)
+    yield
+
+
+app = FastAPI(
+    title="GroundVoice",
+    description="Voice-first CRM copilot for ground sales staff",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def serve_spa() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    return Response(status_code=204)
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "engines": detect_engines(),
+        "model_loaded": predict.is_model_loaded(),
+    }
+
+
+@app.get("/api/customers")
+def customers_search(q: str = Query(default="")) -> list[dict[str, Any]]:
+    return crm.search_customers(query=q, limit=10)
+
+
+@app.post("/api/voice")
+async def voice_to_plan(
+    audio: UploadFile = File(...),
+    rep: str = Form(default="Priya"),
+) -> Any:
+    audio_bytes = await audio.read()
+    try:
+        transcript = stt.transcribe(audio_bytes, mime=audio.content_type or "audio/webm")
+    except stt.STTUnavailableError as exc:
+        return JSONResponse(status_code=501, content={"ok": False, "detail": str(exc)})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    plan = planner.build_plan(transcript=transcript, rep=rep)
+    return {"transcript": transcript, "plan": plan}
+
+
+@app.post("/api/note")
+def note_to_plan(req: NoteRequest) -> dict[str, Any]:
+    try:
+        plan = planner.build_plan(transcript=req.transcript, rep=req.rep)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"transcript": plan["transcript"], "plan": plan}
+
+
+@app.post("/api/plans/{plan_id}/confirm")
+def confirm_plan(
+    plan_id: str,
+    req: ConfirmPlanRequest | None = Body(default=None),
+) -> dict[str, Any]:
+    body = req or ConfirmPlanRequest()
+    overrides: dict[str, Any] = {}
+    if body.deal is not None:
+        overrides["deal"] = body.deal.model_dump()
+    if body.note is not None:
+        overrides["note"] = body.note
+    if body.tasks is not None:
+        overrides["tasks"] = [t.model_dump() for t in body.tasks]
+    if body.meeting is not None:
+        overrides["meeting"] = body.meeting.model_dump()
+
+    try:
+        return crm.apply_plan(
+            plan_id=plan_id,
+            customer_id=body.customer_id,
+            overrides=overrides or None,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/plans/{plan_id}/cancel")
+def cancel_plan(plan_id: str) -> dict[str, Any]:
+    try:
+        return crm.cancel_plan(plan_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/plans/{plan_id}/prep")
+def plan_prep(plan_id: str) -> dict[str, Any]:
+    """Generate call prep directly from a pending plan (delegates to deal prep when linked)."""
+    with get_conn() as conn:
+        row = row_to_dict(conn.execute("SELECT payload FROM plans WHERE id = ?", (plan_id,)).fetchone())
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Plan {plan_id} not found")
+    payload = json.loads(row["payload"])
+    if payload.get("deal_id"):
+        return prep.call_prep(int(payload["deal_id"]))
+
+    cust = (payload.get("customer") or {}).get("match") or (payload.get("customer") or {}).get("extracted") or {}
+    deal = payload.get("deal") or {}
+    prompt = f"""Prepare a concise B2B field-sales call prep brief for a new prospect conversation.
+
+CUSTOMER: {cust.get('name') or 'Prospect'}
+COMPANY: {cust.get('company') or 'Prospect Account'}
+INDUSTRY: B2B operations
+STAGE: {deal.get('stage') or 'qualified'}
+AMOUNT: {deal.get('amount') or 15000}
+COMPETITOR: {deal.get('competitor') or 'none'}
+RECENT_NOTES: {payload.get('note') or payload.get('transcript') or ''}
+"""
+    raw = llm.call_structured(prompt, PrepBrief)
+    parsed = PrepBrief.model_validate(raw).model_dump()
+    parsed["engine"] = llm.get_last_engine()
+    return parsed
+
+
+@app.get("/api/deals")
+def get_deals(stage: str | None = Query(default=None)) -> list[dict[str, Any]]:
+    return crm.list_deals(stage=stage)
+
+
+@app.get("/api/deals/{deal_id}")
+def get_deal(deal_id: int) -> dict[str, Any]:
+    try:
+        detail = crm.get_deal_detail(deal_id)
+        return {**detail["deal"], **detail}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/deals/{deal_id}/predict")
+def predict_deal(deal_id: int) -> dict[str, Any]:
+    try:
+        return predict.score(deal_id, persist=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/deals/{deal_id}/prep")
+def prep_deal(deal_id: int, refresh: bool = Query(default=False)) -> dict[str, Any]:
+    try:
+        return prep.call_prep(deal_id, force_refresh=refresh)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/stats")
+def stats() -> dict[str, Any]:
+    return crm.get_stats()
+
+
+if __name__ == "__main__":
+    uvicorn.run("app.main:app", host="0.0.0.0", port=get_port(), reload=False)
