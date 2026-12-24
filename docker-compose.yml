@@ -1,0 +1,17 @@
+services:
+  groundvoice:
+    build: .
+    container_name: groundvoice
+    ports:
+      - "${PORT:-3012}:${PORT:-3012}"
+    environment:
+      - PORT=${PORT:-3012}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - FALLBACK_API_KEY=${FALLBACK_API_KEY:-}
+      - FALLBACK_BASE_URL=${FALLBACK_BASE_URL:-https://api.deepseek.com}
+      - FALLBACK_MODEL=${FALLBACK_MODEL:-deepseek-chat}
+      - APOLLO_API_KEY=${APOLLO_API_KEY:-}
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
