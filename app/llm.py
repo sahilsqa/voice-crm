@@ -1,7 +1,6 @@
 """Structured LLM caller with automatic fallback chain:
-1. Google Gemini (`google-genai`) when GEMINI_API_KEY is present
-2. OpenAI-compatible `/chat/completions` (e.g. DeepSeek) when FALLBACK_API_KEY is present
-3. Deterministic local rule-based extractor when no external keys are configured or reachable
+1. OpenAI-compatible `/chat/completions` (e.g. DeepSeek) when FALLBACK_API_KEY is present
+2. Deterministic local rule-based extractor when no external keys are configured or reachable
 """
 
 from __future__ import annotations
@@ -21,8 +20,6 @@ from app.config import (
     get_fallback_api_key,
     get_fallback_base_url,
     get_fallback_model,
-    get_gemini_api_key,
-    get_gemini_model,
 )
 
 logger = logging.getLogger("groundvoice.llm")
@@ -79,30 +76,6 @@ def _validate_output(
         validated = schema.model_validate(data)
         return validated.model_dump()
     return data
-
-
-def _call_gemini(prompt: str, schema: type[BaseModel] | dict[str, Any], api_key: str) -> dict[str, Any]:
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=api_key)
-    config_kwargs: dict[str, Any] = {
-        "response_mime_type": "application/json",
-        "temperature": 0.1,
-    }
-    if isinstance(schema, type) and issubclass(schema, BaseModel):
-        config_kwargs["response_schema"] = schema
-    else:
-        config_kwargs["response_json_schema"] = schema
-
-    resp = client.models.generate_content(
-        model=get_gemini_model(),
-        contents=prompt,
-        config=types.GenerateContentConfig(**config_kwargs),
-    )
-    raw_text = resp.text or ""
-    parsed = json.loads(_strip_json_fences(raw_text))
-    return _validate_output(parsed, schema)
 
 
 def _call_openai_compatible(
@@ -821,16 +794,7 @@ def _local_fallback(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> di
 
 
 def call_structured(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> dict[str, Any]:
-    """Execute structured JSON generation via Gemini -> OpenAI-compatible provider -> local rules."""
-    gemini_key = get_gemini_api_key()
-    if gemini_key:
-        try:
-            result = _call_gemini(prompt, schema, gemini_key)
-            set_last_engine("gemini")
-            return result
-        except Exception as exc:
-            logger.warning("Gemini structured call failed (%s); switching to fallback.", exc.__class__.__name__)
-
+    """Execute structured JSON generation via OpenAI-compatible provider -> local rules."""
     fallback_key = get_fallback_api_key()
     if fallback_key:
         try:
@@ -838,7 +802,7 @@ def call_structured(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> di
             set_last_engine(_fallback_engine_name())
             return result
         except Exception as exc:
-            logger.warning("Fallback LLM API failed (%s); using deterministic local fallback.", exc.__class__.__name__)
+            logger.warning("LLM API call failed (%s); using deterministic local fallback.", exc.__class__.__name__)
 
     set_last_engine("local")
     return _local_fallback(prompt, schema)

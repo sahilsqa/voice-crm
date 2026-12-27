@@ -63,12 +63,17 @@ def get_history_deals_path() -> Path:
     return BASE_DIR / "data" / "history_deals.csv"
 
 
-def get_gemini_api_key() -> str:
-    return os.environ.get("GEMINI_API_KEY", "").strip()
+def get_stt_api_key() -> str:
+    return os.environ.get("STT_API_KEY", "").strip()
 
 
-def get_gemini_model() -> str:
-    return os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+def get_stt_base_url() -> str:
+    url = os.environ.get("STT_BASE_URL", "https://api.groq.com/openai/v1").strip()
+    return (url or "https://api.groq.com/openai/v1").rstrip("/")
+
+
+def get_stt_model() -> str:
+    return os.environ.get("STT_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 
 
 def get_fallback_api_key() -> str:
@@ -90,12 +95,11 @@ def get_apollo_api_key() -> str:
 
 def detect_engines() -> dict[str, str]:
     """Return active engine names for /api/health (never exposes keys)."""
-    has_gemini = bool(get_gemini_api_key())
     has_fallback = bool(get_fallback_api_key())
+    has_stt = bool(get_stt_api_key())
     has_apollo = bool(get_apollo_api_key())
-    if has_gemini:
-        llm_engine = "gemini"
-    elif has_fallback:
+
+    if has_fallback:
         base = get_fallback_base_url().lower()
         model = get_fallback_model().lower()
         llm_engine = "fallback"
@@ -105,8 +109,20 @@ def detect_engines() -> dict[str, str]:
                 break
     else:
         llm_engine = "local"
+
+    if has_stt:
+        stt_base = get_stt_base_url().lower()
+        if "groq" in stt_base:
+            stt_engine = "groq-whisper"
+        elif "openai" in stt_base:
+            stt_engine = "openai-whisper"
+        else:
+            stt_engine = "whisper"
+    else:
+        stt_engine = "none"
+
     return {
         "llm": llm_engine,
-        "stt": "gemini" if has_gemini else "none",
+        "stt": stt_engine,
         "enrich": "apollo" if has_apollo else "mock-apollo",
     }

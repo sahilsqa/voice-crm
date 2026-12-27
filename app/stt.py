@@ -1,10 +1,15 @@
-"""Speech-to-text transcription via Gemini audio (returns 501 when GEMINI_API_KEY is unset)."""
+"""Speech-to-text transcription via OpenAI-compatible /audio/transcriptions (Groq/OpenAI Whisper).
+
+Returns 501 from /api/voice when STT_API_KEY is unset.
+"""
 
 from __future__ import annotations
 
 import logging
 
-from app.config import get_gemini_api_key, get_gemini_model
+import httpx
+
+from app.config import get_stt_api_key, get_stt_base_url, get_stt_model
 
 logger = logging.getLogger("groundvoice.stt")
 
@@ -14,9 +19,11 @@ class STTUnavailableError(Exception):
 
 
 def transcribe(audio_bytes: bytes, mime: str = "audio/webm") -> str:
-    api_key = get_gemini_api_key()
+    api_key = get_stt_api_key()
     if not api_key:
-        raise STTUnavailableError("Speech-to-text requires GEMINI_API_KEY; type a note or configure Gemini.")
+        raise STTUnavailableError(
+            "Speech-to-text requires STT_API_KEY (Groq Whisper or OpenAI Whisper); type a note or configure STT."
+        )
 
     if not audio_bytes:
         raise ValueError("Uploaded audio file is empty.")
@@ -25,21 +32,21 @@ def transcribe(audio_bytes: bytes, mime: str = "audio/webm") -> str:
     if not clean_mime.startswith("audio/"):
         clean_mime = "audio/webm"
 
-    from google import genai
-    from google.genai import types
+    endpoint = f"{get_stt_base_url()}/audio/transcriptions"
+    headers = {"Authorization": f"Bearer {api_key}"}
+    files = {"file": ("note.webm", audio_bytes, clean_mime)}
+    data = {
+        "model": get_stt_model(),
+        "language": "en",
+        "response_format": "json",
+    }
 
-    client = genai.Client(api_key=api_key)
-    audio_part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
-    prompt = (
-        "Transcribe this Indian-English / Hinglish sales call voice note accurately into clean English text. "
-        "Preserve person names, company names, INR currency figures, and day references. "
-        "Output ONLY the plain transcript without commentary."
-    )
-    resp = client.models.generate_content(
-        model=get_gemini_model(),
-        contents=[prompt, audio_part],
-    )
-    text = (resp.text or "").strip()
+    with httpx.Client(timeout=30.0) as client:
+        resp = client.post(endpoint, headers=headers, data=data, files=files)
+        resp.raise_for_status()
+        body = resp.json()
+
+    text = str(body.get("text") or "").strip()
     if not text:
         raise ValueError("Audio transcription returned empty text.")
     return text

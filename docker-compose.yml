@@ -6,8 +6,9 @@ services:
       - "${PORT:-3012}:${PORT:-3012}"
     environment:
       - PORT=${PORT:-3012}
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - STT_API_KEY=${STT_API_KEY:-}
+      - STT_BASE_URL=${STT_BASE_URL:-https://api.groq.com/openai/v1}
+      - STT_MODEL=${STT_MODEL:-whisper-large-v3-turbo}
       - FALLBACK_API_KEY=${FALLBACK_API_KEY:-}
       - FALLBACK_BASE_URL=${FALLBACK_BASE_URL:-https://api.deepseek.com}
       - FALLBACK_MODEL=${FALLBACK_MODEL:-deepseek-chat}

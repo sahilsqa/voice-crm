@@ -16,6 +16,9 @@
     audioChunks: [],
     recordStartTs: null,
     recordTimerId: null,
+    speechRecognition: null,
+    isDictating: false,
+    dictationPrefix: "",
     coachSession: null,
     coachBusy: false,
   };
@@ -23,7 +26,6 @@
   const el = (id) => document.getElementById(id);
 
   const ENGINE_LABELS = {
-    gemini: "Gemini",
     deepseek: "DeepSeek",
     openai: "OpenAI",
     groq: "Groq",
@@ -101,19 +103,7 @@
       const badge = el("engine-badge");
       const llmEngine = (health.engines && health.engines.llm) || "local";
       const enrichEngine = (health.engines && health.engines.enrich) || "mock-apollo";
-      const LLM_LABELS = {
-        gemini: "Gemini",
-        deepseek: "DeepSeek",
-        openai: "OpenAI",
-        groq: "Groq",
-        openrouter: "OpenRouter",
-        together: "Together",
-        fireworks: "Fireworks",
-        ollama: "Ollama",
-        fallback: "LLM API",
-        local: "Local rules",
-      };
-      const llmLabel = LLM_LABELS[llmEngine] || llmEngine;
+      const llmLabel = engineDisplayName(llmEngine);
       badge.textContent = `${llmLabel} · ${enrichEngine}`;
       badge.classList.toggle("fallback", llmEngine === "local" || llmEngine === "fallback");
       renderStats(stats);
@@ -162,8 +152,94 @@
     el("mic-timer").textContent = `${mm}:${ss}`;
   }
 
+  function resetDictationUi() {
+    clearInterval(state.recordTimerId);
+    state.isDictating = false;
+    state.speechRecognition = null;
+    el("mic-ring").classList.remove("recording");
+    el("mic-status").textContent = "Tap mic to record";
+    el("mic-timer").classList.add("hidden");
+  }
+
   async function toggleMic() {
     showAlert("");
+    const serverStt = (state.health && state.health.engines && state.health.engines.stt) || "none";
+
+    // Browser Web Speech dictation fallback when server STT is not configured
+    if (serverStt === "none") {
+      if (state.isDictating && state.speechRecognition) {
+        state.speechRecognition.stop();
+        return;
+      }
+
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        showAlert("Microphone capture is unavailable in this browser. Type your note below.");
+        el("note-textarea").focus();
+        return;
+      }
+
+      const rec = new SpeechRec();
+      rec.lang = "en-IN";
+      rec.continuous = true;
+      rec.interimResults = true;
+      state.dictationPrefix = el("note-textarea").value.trim();
+
+      rec.onresult = (ev) => {
+        let finalPart = "";
+        let interimPart = "";
+        for (let i = 0; i < ev.results.length; i += 1) {
+          const res = ev.results[i];
+          const text = (res[0] && res[0].transcript) || "";
+          if (res.isFinal) {
+            finalPart += text;
+          } else {
+            interimPart += text;
+          }
+        }
+        const combined = (finalPart + interimPart).trim();
+        const parts = [];
+        if (state.dictationPrefix) parts.push(state.dictationPrefix);
+        if (combined) parts.push(combined);
+        el("note-textarea").value = parts.join(" ");
+      };
+
+      rec.onerror = (ev) => {
+        const code = (ev && ev.error) || "unknown";
+        let msg = `Voice dictation error (${code}). Type your note below.`;
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          msg = "Microphone permission was not granted. Use the text box or demo note below.";
+        } else if (code === "no-speech") {
+          msg = "No speech detected. Tap the mic to try again or type your note below.";
+        } else if (code === "audio-capture") {
+          msg = "No microphone found. Type your note below.";
+        }
+        showAlert(msg);
+        resetDictationUi();
+      };
+
+      rec.onend = () => {
+        resetDictationUi();
+      };
+
+      try {
+        state.speechRecognition = rec;
+        state.isDictating = true;
+        state.recordStartTs = Date.now();
+        el("mic-ring").classList.add("recording");
+        el("mic-status").textContent = "Listening… tap to stop";
+        el("mic-timer").textContent = "00:00";
+        el("mic-timer").classList.remove("hidden");
+        state.recordTimerId = setInterval(updateRecordTimer, 500);
+        rec.start();
+      } catch (_err) {
+        resetDictationUi();
+        showAlert("Microphone permission was not granted. Use the text box or demo note below.");
+        el("note-textarea").focus();
+      }
+      return;
+    }
+
     if (state.mediaRecorder && state.mediaRecorder.state === "recording") {
       state.mediaRecorder.stop();
       return;
@@ -234,6 +310,9 @@
 
   async function submitTypedNote() {
     showAlert("");
+    if (state.isDictating && state.speechRecognition) {
+      state.speechRecognition.stop();
+    }
     const transcript = el("note-textarea").value.trim();
     if (!transcript) {
       showAlert("Enter a short call summary or click 'Use demo note'.");
@@ -866,6 +945,9 @@
   }
 
   function resetToNewNote() {
+    if (state.isDictating && state.speechRecognition) {
+      state.speechRecognition.stop();
+    }
     state.currentPlan = null;
     state.selectedCustomerId = null;
     showAlert("");

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from app import llm
+from app import llm, stt
 from app.db import get_conn
 from app.main import app
 from scripts.seed import seed_db
@@ -31,7 +31,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     db_file = tmp_path / "test_app.db"
     monkeypatch.setenv("DB_PATH", str(db_file))
     monkeypatch.setenv("AUTO_SEED", "0")
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("STT_API_KEY", raising=False)
+    monkeypatch.delenv("STT_BASE_URL", raising=False)
+    monkeypatch.delenv("STT_MODEL", raising=False)
     monkeypatch.delenv("FALLBACK_API_KEY", raising=False)
     monkeypatch.delenv("APOLLO_API_KEY", raising=False)
 
@@ -61,13 +63,65 @@ def test_health_and_customer_search(client: TestClient) -> None:
     assert "Rakesh Kumar" in names
 
 
-def test_voice_returns_501_without_gemini_key(client: TestClient) -> None:
+def test_voice_returns_501_without_stt_key(client: TestClient) -> None:
     resp = client.post(
         "/api/voice",
         data={"rep": "Priya"},
         files={"audio": ("clip.webm", b"fake-webm-bytes", "audio/webm")},
     )
     assert resp.status_code == 501
+    body = resp.json()
+    assert body["ok"] is False
+    assert "STT_API_KEY" in body["detail"]
+
+
+def test_stt_transcribe_and_health_engine(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    monkeypatch.setenv("STT_API_KEY", "test-stt-key")
+    monkeypatch.setenv("STT_BASE_URL", "https://api.groq.com/openai/v1")
+    monkeypatch.setenv("STT_MODEL", "whisper-large-v3-turbo")
+
+    health_groq = client.get("/api/health").json()
+    assert health_groq["engines"]["stt"] == "groq-whisper"
+
+    captured: dict[str, Any] = {}
+
+    class FakeSTTResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"text": "Met Rakesh at Acme Traders. He wants the ₹15,000 annual plan."}
+
+    def fake_post(self: Any, url: str, **kwargs: Any) -> FakeSTTResp:
+        captured["url"] = url
+        captured["headers"] = kwargs.get("headers")
+        captured["data"] = kwargs.get("data")
+        captured["files"] = kwargs.get("files")
+        return FakeSTTResp()
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+
+    transcript = stt.transcribe(b"fake-webm-bytes", "audio/webm;codecs=opus")
+    assert transcript == "Met Rakesh at Acme Traders. He wants the ₹15,000 annual plan."
+    assert captured["url"] == "https://api.groq.com/openai/v1/audio/transcriptions"
+    assert captured["headers"] == {"Authorization": "Bearer test-stt-key"}
+    assert captured["data"] == {
+        "model": "whisper-large-v3-turbo",
+        "language": "en",
+        "response_format": "json",
+    }
+    assert captured["files"] == {"file": ("note.webm", b"fake-webm-bytes", "audio/webm")}
+
+    monkeypatch.setenv("STT_BASE_URL", "https://api.openai.com/v1")
+    health_openai = client.get("/api/health").json()
+    assert health_openai["engines"]["stt"] == "openai-whisper"
 
 
 def test_end_to_end_note_plan_confirm_idempotency_and_crm_state(
