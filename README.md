@@ -13,7 +13,7 @@ A field rep talks for 30–60 seconds (or types a quick note) after a customer m
   - Speech-to-text: OpenAI-compatible `/audio/transcriptions` via `STT_API_KEY` / `STT_BASE_URL` / `STT_MODEL` (Groq Whisper default or OpenAI Whisper). When `STT_API_KEY` is unset, the mic button automatically uses browser Web Speech dictation into the note box (Chrome/Edge).
   - Enrichment: Apollo.io (`APOLLO_API_KEY`) with 30-day SQLite cache, automatically falling back to `mock-apollo` seeded Indian B2B profiles
 - **ML Conversion Scoring**: `scikit-learn` `GradientBoostingClassifier` trained on `data/history_deals.csv` → `app/model.joblib` (committed and regenerated during `docker build` via `scripts/train.py`, with heuristic fallback if absent)
-- **Frontend**: Mobile-first (`390×844` and `1280×720`) vanilla HTML/CSS/JS SPA served at `/` (zero build step, zero external CDNs)
+- **Frontend**: Mobile-first (`390×844` and `1280×800`) clean light 3-tab vanilla HTML/CSS/JS SPA served at `/` (zero build step, zero external CDNs)
 
 ---
 
@@ -70,6 +70,22 @@ All configuration is read through `app/config.py` (see `.env.example`):
 
 ---
 
+## UI
+
+GroundVoice ships a clean, light, mobile-first single-page app built with vanilla HTML/CSS/JS and inline SVG icons — fixed bottom tabs on mobile (`< 900px`) and a slim horizontal tab bar under the header on desktop (`≥ 900px`). A compact rep chip in the top-right opens a popover to switch rep name and view the active AI and enrichment engines.
+
+- **Coach**: Opens directly to a customer picker with live search, up to five recent accounts, a blank-chat link, and resumable sessions under *Continue*. Picking a customer opens a chat-first workspace (single column on mobile; chat left with a sticky 360px insights column on desktop) featuring a plain win-chance progress bar, a one-tap suggestion chip above the composer, four single-open insight accordions (*Deal gaps*, *Best time to call*, *What to say*, *Why this score*), a bottom-sheet meeting scheduler, and one-tap private note saving.
+- **Log**: Combines a centered voice mic button (server Whisper via `/api/voice` or automatic browser Web Speech dictation fallback) with a borderless call-note box, a demo note shortcut, and a full-width *Create update* action. Submitting opens a compact *Review update* sheet with customer matching/disambiguation, a single win-chance indicator, wrapping stage pills, INR amount, note, next task, optional meeting, a collapsed *Details* accordion, and a sticky *Cancel* / *Confirm & write* footer leading to a *Saved* confirmation sheet.
+- **Pipeline**: Summarizes workspace activity (`deals · notes · min saved`) above an `All / Hot / Warm / Cold` segmented control and a clean list showing each account's company, contact, INR value, and color-coded chance pill. Tapping a deal opens a focused detail view with the shared win-chance bar and *Re-score* link, three collapsed-by-default accordions (*Activity*, *Notes*, *History*), and *Prep call* / *Log a note* footer actions.
+
+### Design Tokens
+
+- **Colors**: `--bg: #F6F7F5`, `--surface: #FFFFFF`, `--ink: #101613`, `--muted: #68736C`, `--line: #E6E9E4`, `--soft: #EEF1ED`, `--accent: #0E9F6E`, `--accent-soft: #E4F5EC`, `--warn: #B45309`, `--warn-soft: #FEF3E2`, `--danger: #B91C1C`, `--danger-soft: #FDECEC`
+- **Radii & Elevation**: cards `20px`, inputs/buttons `12px`, pills `999px`, shadow `0 1px 2px rgba(16, 22, 19, 0.04)`
+- **Typography & Layout**: system sans stack (`-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif`), `h1` `22px/700`, `h2` `17px/600`, body `15px/1.5`, caption `12.5px`; `16px` mobile gutters, `520px` narrow / `1040px` desktop coach max-width, `44px` minimum touch targets
+
+---
+
 ## Sales Coach
 
 The **Coach** screen is the default landing view in GroundVoice (alongside **New note** and **Pipeline**). Use it **before or during a deal** to prepare calls, uncover discovery gaps, check live win odds, get industry proof for **Meera** (`meera.work`), save private notes, and schedule meetings directly into the CRM.
@@ -116,7 +132,23 @@ The coach never re-asks a slot that is already filled in CRM or chat. Missing sl
 
 Peer proof points are selected from other CRM customers in the **same industry** whose deals are won or in advanced stages (`won > negotiation > proposal > qualified`), falling back to all won/advanced deals when no same-industry peer exists. Each proof derives its benefit from deal stage, INR amount, touch count, and enrichment signals.
 
-### Sales Coach API Endpoints
+### UI
+
+GroundVoice ships a clean, light, mobile-first single-page app built with vanilla HTML/CSS/JS and inline SVG icons — fixed bottom tabs on mobile (`< 900px`) and a slim horizontal tab bar under the header on desktop (`≥ 900px`). A compact rep chip in the top-right opens a popover to switch rep name and view the active AI and enrichment engines.
+
+- **Coach**: Opens directly to a customer picker with live search, up to five recent accounts, a blank-chat link, and resumable sessions under *Continue*. Picking a customer opens a chat-first workspace (single column on mobile; chat left with a sticky 360px insights column on desktop) featuring a plain win-chance progress bar, a one-tap suggestion chip above the composer, four single-open insight accordions (*Deal gaps*, *Best time to call*, *What to say*, *Why this score*), a bottom-sheet meeting scheduler, and one-tap private note saving.
+- **Log**: Combines a centered voice mic button (server Whisper via `/api/voice` or automatic browser Web Speech dictation fallback) with a borderless call-note box, a demo note shortcut, and a full-width *Create update* action. Submitting opens a compact *Review update* sheet with customer matching/disambiguation, a single win-chance indicator, wrapping stage pills, INR amount, note, next task, optional meeting, a collapsed *Details* accordion, and a sticky *Cancel* / *Confirm & write* footer leading to a *Saved* confirmation sheet.
+- **Pipeline**: Summarizes workspace activity (`deals · notes · min saved`) above an `All / Hot / Warm / Cold` segmented control and a clean list showing each account's company, contact, INR value, and color-coded chance pill. Tapping a deal opens a focused detail view with the shared win-chance bar and *Re-score* link, three collapsed-by-default accordions (*Activity*, *Notes*, *History*), and *Prep call* / *Log a note* footer actions.
+
+### Design Tokens
+
+- **Colors**: `--bg: #F6F7F5`, `--surface: #FFFFFF`, `--ink: #101613`, `--muted: #68736C`, `--line: #E6E9E4`, `--soft: #EEF1ED`, `--accent: #0E9F6E`, `--accent-soft: #E4F5EC`, `--warn: #B45309`, `--warn-soft: #FEF3E2`, `--danger: #B91C1C`, `--danger-soft: #FDECEC`
+- **Radii & Elevation**: cards `20px`, inputs/buttons `12px`, pills `999px`, shadow `0 1px 2px rgba(16, 22, 19, 0.04)`
+- **Typography & Layout**: system sans stack (`-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif`), `h1` `22px/700`, `h2` `17px/600`, body `15px/1.5`, caption `12.5px`; `16px` mobile gutters, `520px` narrow / `1040px` desktop coach max-width, `44px` minimum touch targets
+
+---
+
+## Sales Coach API Endpoints
 
 | Method | Path | Purpose |
 |---|---|---|
