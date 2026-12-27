@@ -606,7 +606,7 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
     # Always enforce priority-ordered missing slot question when a slot is missing
     final_next_q = (
         turn.next_question
-        if (engine == "gemini" and turn.next_question and suggested_q)
+        if (engine not in ("local", "fallback") and turn.next_question and suggested_q)
         else suggested_q
     )
 
@@ -747,7 +747,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
     _, final_suggested_q = _pick_next_question(final_slots, cust, deal)
     final_next_q = (
         turn.next_question
-        if (engine == "gemini" and turn.next_question and final_suggested_q)
+        if (engine not in ("local", "fallback") and turn.next_question and final_suggested_q)
         else final_suggested_q
     )
 

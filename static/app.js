@@ -22,6 +22,23 @@
 
   const el = (id) => document.getElementById(id);
 
+  const ENGINE_LABELS = {
+    gemini: "Gemini",
+    deepseek: "DeepSeek",
+    openai: "OpenAI",
+    groq: "Groq",
+    openrouter: "OpenRouter",
+    together: "Together",
+    fireworks: "Fireworks",
+    ollama: "Ollama",
+    fallback: "LLM API",
+    local: "Local rules",
+  };
+
+  function engineDisplayName(engine) {
+    return ENGINE_LABELS[engine] || engine || "Local rules";
+  }
+
   function escapeHtml(val) {
     if (val === null || val === undefined) return "";
     return String(val)
@@ -82,15 +99,23 @@
       ]);
       state.health = health;
       const badge = el("engine-badge");
-      const llmEngine = (health.engines && health.engines.llm) || "fallback";
+      const llmEngine = (health.engines && health.engines.llm) || "local";
       const enrichEngine = (health.engines && health.engines.enrich) || "mock-apollo";
-      if (llmEngine === "gemini") {
-        badge.textContent = `Gemini · ${enrichEngine}`;
-        badge.classList.remove("fallback");
-      } else {
-        badge.textContent = `DeepSeek fallback · ${enrichEngine}`;
-        badge.classList.add("fallback");
-      }
+      const LLM_LABELS = {
+        gemini: "Gemini",
+        deepseek: "DeepSeek",
+        openai: "OpenAI",
+        groq: "Groq",
+        openrouter: "OpenRouter",
+        together: "Together",
+        fireworks: "Fireworks",
+        ollama: "Ollama",
+        fallback: "LLM API",
+        local: "Local rules",
+      };
+      const llmLabel = LLM_LABELS[llmEngine] || llmEngine;
+      badge.textContent = `${llmLabel} · ${enrichEngine}`;
+      badge.classList.toggle("fallback", llmEngine === "local" || llmEngine === "fallback");
       renderStats(stats);
     } catch (_err) {
       el("engine-badge").textContent = "fallback";
@@ -373,8 +398,8 @@
     const container = el("plan-card");
     container.classList.remove("hidden");
 
-    const engineLabel = plan.engine === "gemini" ? "Gemini" : "fallback";
-    const engineCls = plan.engine === "gemini" ? "emerald" : "amber";
+    const engineLabel = engineDisplayName(plan.engine);
+    const engineCls = plan.engine === "local" || plan.engine === "fallback" ? "amber" : "emerald";
     const enrichProv = (plan.enrichment && plan.enrichment.provider) || "none";
     const pred = plan.prediction || { probability: 0.5, tier: "B", drivers: [], similar: [], engine: "heuristic" };
     const probPct = Math.round(Number(pred.probability || 0) * 100);
@@ -1289,8 +1314,8 @@
     const conv = session.conversion || { probability: 0.5, tier: "B", drivers: [], movement: 0 };
     const pct = Math.round(Number(conv.probability || 0) * 100);
     const mvPct = Math.round(Number(conv.movement || 0) * 100);
-    const engineLabel = session.engine === "gemini" ? "Gemini" : "fallback";
-    const engineCls = session.engine === "gemini" ? "emerald" : "amber";
+    const engineLabel = engineDisplayName(session.engine);
+    const engineCls = session.engine === "local" || session.engine === "fallback" ? "amber" : "emerald";
 
     let movementHtml = "";
     if (mvPct > 0) {

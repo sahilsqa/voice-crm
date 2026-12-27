@@ -91,9 +91,22 @@ def get_apollo_api_key() -> str:
 def detect_engines() -> dict[str, str]:
     """Return active engine names for /api/health (never exposes keys)."""
     has_gemini = bool(get_gemini_api_key())
+    has_fallback = bool(get_fallback_api_key())
     has_apollo = bool(get_apollo_api_key())
+    if has_gemini:
+        llm_engine = "gemini"
+    elif has_fallback:
+        base = get_fallback_base_url().lower()
+        model = get_fallback_model().lower()
+        llm_engine = "fallback"
+        for name in ("deepseek", "openai", "groq", "openrouter", "together", "fireworks", "ollama"):
+            if name in base or name in model:
+                llm_engine = name
+                break
+    else:
+        llm_engine = "local"
     return {
-        "llm": "gemini" if has_gemini else "fallback",
+        "llm": llm_engine,
         "stt": "gemini" if has_gemini else "none",
         "enrich": "apollo" if has_apollo else "mock-apollo",
     }

@@ -9,8 +9,7 @@ A field rep talks for 30–60 seconds (or types a quick note) after a customer m
 
 - **Backend**: Python 3.12+, FastAPI, Uvicorn, SQLite (`data/app.db`, WAL mode)
 - **AI Layer**:
-  - Primary LLM + Audio STT: Google Gemini (`google-genai`, default `gemini-2.5-flash`)
-  - Automatic Fallback LLM: OpenAI-compatible `/chat/completions` (`FALLBACK_BASE_URL`, default `https://api.deepseek.com` / `deepseek-chat`), plus an offline deterministic extractor when no API keys are configured
+  - LLM (provider-agnostic): any OpenAI-compatible `/chat/completions` endpoint via `FALLBACK_BASE_URL` / `FALLBACK_MODEL` / `FALLBACK_API_KEY` — **DeepSeek is the default** (`https://api.deepseek.com` / `deepseek-chat`), also works with OpenAI, Groq, OpenRouter, Together, Ollama. Google Gemini (`GEMINI_API_KEY`) is optional and takes priority when set. With no keys at all it falls back to a deterministic offline rule engine (`local`).
   - Enrichment: Apollo.io (`APOLLO_API_KEY`) with 30-day SQLite cache, automatically falling back to `mock-apollo` seeded Indian B2B profiles
 - **ML Conversion Scoring**: `scikit-learn` `GradientBoostingClassifier` trained on `data/history_deals.csv` → `app/model.joblib` (committed and regenerated during `docker build` via `scripts/train.py`, with heuristic fallback if absent)
 - **Frontend**: Mobile-first (`390×844` and `1280×720`) vanilla HTML/CSS/JS SPA served at `/` (zero build step, zero external CDNs)
@@ -60,7 +59,7 @@ All configuration is read through `app/config.py` (see `.env.example`):
 | `PORT` | `3012` | HTTP listen port |
 | `GEMINI_API_KEY` | *(unset)* | Enables Gemini structured extraction, call prep, and `/api/voice` audio STT |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model name |
-| `FALLBACK_API_KEY` | *(unset)* | Enables OpenAI-compatible fallback LLM when Gemini is unset or fails |
+| `FALLBACK_API_KEY` | *(unset)* | Key for the OpenAI-compatible LLM (DeepSeek default; also OpenAI/Groq/OpenRouter/Together/Ollama) — used when Gemini is unset or fails |
 | `FALLBACK_BASE_URL` | `https://api.deepseek.com` | Base URL for fallback `/chat/completions` |
 | `FALLBACK_MODEL` | `deepseek-chat` | Model name for fallback LLM |
 | `APOLLO_API_KEY` | *(unset)* | Enables live Apollo.io enrichment (uses `mock-apollo` when unset) |
@@ -130,7 +129,7 @@ Peer proof points are selected from other CRM customers in the **same industry**
 
 ## 5-Step Demo Script
 
-1. **Check active engine**: Open `http://localhost:3012` and verify the top-bar engine badge (`Gemini` or `DeepSeek fallback · mock-apollo`).
+1. **Check active engine**: Open `http://localhost:3012` and verify the top-bar engine badge — it names the provider actually answering: `DeepSeek · mock-apollo` when the DeepSeek key is set, `Local rules · mock-apollo` when no key is configured, `Gemini · …` if a Gemini key is set.
 2. **Capture call note**: Tap **Use demo note** (or record via the mic button):
    > *"Met Rakesh at Acme Traders. He's interested in the ₹15,000 annual plan, wants the proposal by Thursday, and his partner will join the next call. He mentioned he's also talking to Competitor X."*
    Tap **Draft CRM update**.

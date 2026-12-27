@@ -38,7 +38,7 @@ def test_coach_start_existing_customer(client: TestClient) -> None:
     body = resp.json()
 
     assert body["session_id"].startswith("cs_")
-    assert body["engine"] == "fallback"
+    assert body["engine"] == "local"
     assert body["customer"]["id"] == 4
     assert body["customer"]["company"] == "Kumar & Sons"
     assert body["customer"]["industry"] == "manufacturing"

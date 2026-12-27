@@ -46,7 +46,7 @@ def test_health_and_customer_search(client: TestClient) -> None:
     body = resp.json()
     assert body["ok"] is True
     assert body["engines"] == {
-        "llm": "fallback",
+        "llm": "local",
         "stt": "none",
         "enrich": "mock-apollo",
     }
@@ -76,7 +76,7 @@ def test_end_to_end_note_plan_confirm_idempotency_and_crm_state(
 ) -> None:
     # Stub call_structured so test never touches network
     def stub_call_structured(prompt: str, schema: Any) -> dict[str, Any]:
-        llm.set_last_engine("fallback")
+        llm.set_last_engine("local")
         return {
             "customer": {
                 "name": "Rakesh Sharma",
@@ -122,7 +122,7 @@ def test_end_to_end_note_plan_confirm_idempotency_and_crm_state(
 
     plan = payload["plan"]
     assert plan["id"].startswith("plan_")
-    assert plan["engine"] == "fallback"
+    assert plan["engine"] == "local"
     assert plan["status"] == "pending"
     assert plan["customer"]["match"]["customer_id"] == 1
     assert plan["customer"]["match"]["company"] == "Acme Traders"
@@ -254,7 +254,7 @@ def test_deals_list_predict_and_prep(
 
     def stub_prep_llm(prompt: str, schema: Any) -> dict[str, Any]:
         calls["count"] += 1
-        llm.set_last_engine("fallback")
+        llm.set_last_engine("local")
         return {
             "questions": [
                 "How do your field reps currently log dealer visits?",
@@ -339,7 +339,7 @@ def test_new_customer_creation_and_fallback_http_llm(
     )
     assert note_res.status_code == 200
     plan = note_res.json()["plan"]
-    assert plan["engine"] == "fallback"
+    assert plan["engine"] == "deepseek"  # OpenAI-compatible fallback provider is reported by name
     assert plan["customer"]["new_customer"] is True
 
     confirm_res = client.post(f"/api/plans/{plan['id']}/confirm")

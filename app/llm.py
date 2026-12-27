@@ -27,17 +27,27 @@ from app.config import (
 
 logger = logging.getLogger("groundvoice.llm")
 
-_LAST_ENGINE: contextvars.ContextVar[Literal["gemini", "fallback"]] = contextvars.ContextVar(
+_LAST_ENGINE: contextvars.ContextVar[str] = contextvars.ContextVar(
     "last_llm_engine",
-    default="fallback",
+    default="local",
 )
 
 
-def get_last_engine() -> Literal["gemini", "fallback"]:
+def _fallback_engine_name() -> str:
+    """Label for the OpenAI-compatible provider actually configured (e.g. deepseek)."""
+    base = get_fallback_base_url().lower()
+    model = get_fallback_model().lower()
+    for name in ("deepseek", "openai", "groq", "openrouter", "together", "fireworks", "ollama"):
+        if name in base or name in model:
+            return name
+    return "fallback"
+
+
+def get_last_engine() -> str:
     return _LAST_ENGINE.get()
 
 
-def set_last_engine(engine: Literal["gemini", "fallback"]) -> None:
+def set_last_engine(engine: str) -> None:
     _LAST_ENGINE.set(engine)
 
 
@@ -811,7 +821,7 @@ def _local_fallback(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> di
 
 
 def call_structured(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> dict[str, Any]:
-    """Execute structured JSON generation via Gemini -> fallback API -> local fallback."""
+    """Execute structured JSON generation via Gemini -> OpenAI-compatible provider -> local rules."""
     gemini_key = get_gemini_api_key()
     if gemini_key:
         try:
@@ -821,12 +831,14 @@ def call_structured(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> di
         except Exception as exc:
             logger.warning("Gemini structured call failed (%s); switching to fallback.", exc.__class__.__name__)
 
-    set_last_engine("fallback")
     fallback_key = get_fallback_api_key()
     if fallback_key:
         try:
-            return _call_openai_compatible(prompt, schema, fallback_key)
+            result = _call_openai_compatible(prompt, schema, fallback_key)
+            set_last_engine(_fallback_engine_name())
+            return result
         except Exception as exc:
             logger.warning("Fallback LLM API failed (%s); using deterministic local fallback.", exc.__class__.__name__)
 
+    set_last_engine("local")
     return _local_fallback(prompt, schema)

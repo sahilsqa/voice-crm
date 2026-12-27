@@ -102,7 +102,7 @@ class PlanPayload(BaseModel):
     id: str
     rep: str = "Rep"
     transcript: str
-    engine: Literal["gemini", "fallback"]
+    engine: str = "local"
     customer: PlanCustomerResolution
     deal_id: int | None = None
     deal: ExtractedDeal
