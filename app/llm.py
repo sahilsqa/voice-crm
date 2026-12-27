@@ -631,9 +631,24 @@ def _extract_coach_slot_updates(rep_message: str, current_slots: dict[str, Any])
 
 
 def _local_extract_coach(prompt: str) -> dict[str, Any]:
+    all_labels = (
+        "CUSTOMER", "COMPANY", "TITLE", "CITY", "INDUSTRY", "STAGE", "AMOUNT",
+        "CONVERSION_PCT", "CONVERSION_TIER", "BEST_TIME_WINDOW", "CURRENT_SLOTS_JSON",
+        "PROOF_JSON", "CRM_NOTES", "ENRICHMENT", "RECENT_CHAT", "REP_MESSAGE",
+        "SUGGESTED_NEXT_QUESTION",
+    )
+    label_guard = "|".join(all_labels)
+
     def _grab(label: str, default: str = "") -> str:
-        m = re.search(rf"^{label}:\s*(.+)$", prompt, re.MULTILINE)
-        return m.group(1).strip() if m else default
+        # Value must share the label's line; an empty label line must NOT swallow the next line
+        # (e.g. "SUGGESTED_NEXT_QUESTION:\n\nRules:" would otherwise return "Rules:").
+        m = re.search(rf"^{label}:[ \t]*(\S.*)$", prompt, re.MULTILINE)
+        if not m:
+            return default
+        val = m.group(1).strip()
+        if val == "Rules:" or re.match(rf"^(?:{label_guard}):", val):
+            return default
+        return val
 
     customer = _grab("CUSTOMER", "")
     company = _grab("COMPANY", "")

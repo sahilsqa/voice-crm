@@ -104,6 +104,31 @@ def test_coach_reply_updates_slots_conversion_and_next_question(client: TestClie
     assert any(s["id"] == sid and s["company"] == "Kumar & Sons" for s in sessions)
 
 
+def test_coach_reply_is_conversational_when_all_slots_filled(client: TestClient) -> None:
+    """Regression: an empty SUGGESTED_NEXT_QUESTION must not echo the prompt's 'Rules:' text."""
+    start_body = client.post("/api/coach/start", json={"customer_id": 4}).json()
+    sid = start_body["session_id"]
+
+    reply = client.post(
+        f"/api/coach/{sid}/reply",
+        json={
+            "message": (
+                "We need it live by next month, by 15 January. "
+                "Also our main pain is reps not updating CRM."
+            )
+        },
+    ).json()
+
+    coach_msg = reply["messages"][-1]["content"]
+    assert "Rules:" not in coach_msg
+    assert "Never invent customer facts" not in coach_msg
+    assert "SUGGESTED_NEXT_QUESTION" not in coach_msg
+    # Pain + timeline were captured, so the next question must be null (nothing left to ask)
+    assert reply["slots"]["timeline"] is not None
+    assert reply["slots"]["pain"] is not None
+    assert reply["next_question"] is None
+
+
 def test_coach_schedule_creates_deal_event(client: TestClient) -> None:
     start_body = client.post("/api/coach/start", json={"customer_id": 4}).json()
     sid = start_body["session_id"]
