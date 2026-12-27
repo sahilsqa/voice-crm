@@ -15,7 +15,8 @@
         <span id="engine-badge" class="engine-badge" title="Active AI engine">Checking...</span>
       </div>
       <nav class="topnav" aria-label="Primary">
-        <button id="nav-note" class="nav-btn active" type="button">New note</button>
+        <button id="nav-coach" class="nav-btn active" type="button">Coach</button>
+        <button id="nav-note" class="nav-btn" type="button">New note</button>
         <button id="nav-pipeline" class="nav-btn" type="button">Pipeline</button>
       </nav>
     </div>
@@ -32,8 +33,49 @@
 
     <div id="global-alert" class="alert-banner hidden" role="alert"></div>
 
+    <!-- SCREEN 0: SALES COACH (DEFAULT) -->
+    <section id="screen-coach" class="screen">
+      <div id="coach-picker-card" class="card">
+        <div class="capture-header">
+          <div>
+            <h1 class="card-title">Sales Coach</h1>
+            <p class="card-subtitle">Prep before or during a deal — spot missed questions, live win odds, best call window, and Meera industry proof.</p>
+          </div>
+          <label class="rep-field">
+            <span class="rep-label">Rep</span>
+            <input id="coach-rep-input" type="text" value="Priya" maxlength="32" />
+          </label>
+        </div>
+
+        <div class="coach-picker-bar">
+          <label for="coach-customer-search" class="sr-only">Search CRM customer</label>
+          <input
+            id="coach-customer-search"
+            type="text"
+            placeholder="Search customer or company (e.g. Kumar, Acme, Lumina)..."
+            autocomplete="off"
+          />
+          <button id="btn-coach-blank" class="btn-ghost coach-blank-btn" type="button">Start blank chat</button>
+        </div>
+
+        <div id="coach-customer-results" class="search-results"></div>
+        <div id="coach-recent-wrap" class="coach-recent-wrap hidden">
+          <div class="field-label" style="margin-top:14px;">Recent coach sessions</div>
+          <div id="coach-recent-sessions" class="search-results"></div>
+        </div>
+      </div>
+
+      <div id="coach-loading" class="card loading-card hidden" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <div class="loading-title">Preparing your coach brief...</div>
+        <div class="loading-sub">Loading CRM history, win model, call timing, and Meera peer proof</div>
+      </div>
+
+      <div id="coach-session-view" class="hidden"></div>
+    </section>
+
     <!-- SCREEN 1: NEW NOTE -->
-    <section id="screen-note" class="screen">
+    <section id="screen-note" class="screen hidden">
       <!-- Capture card -->
       <div id="capture-card" class="card capture-card">
         <div class="capture-header">

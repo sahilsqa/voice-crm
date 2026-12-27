@@ -69,6 +69,65 @@ All configuration is read through `app/config.py` (see `.env.example`):
 
 ---
 
+## Sales Coach
+
+The **Coach** screen is the default landing view in GroundVoice (alongside **New note** and **Pipeline**). Use it **before or during a deal** to prepare calls, uncover discovery gaps, check live win odds, get industry proof for **Meera** (`meera.work`), save private notes, and schedule meetings directly into the CRM.
+
+### How to Open
+
+1. Start the server (`PORT=3012 uvicorn app.main:app --host 0.0.0.0 --port 3012`) and open `http://localhost:3012` — it lands directly on the **Coach** tab.
+2. Search for an existing CRM customer (e.g., *Kumar*, *Acme*, *Lumina*) and click to launch a session, resume a recent session, or click **Start blank chat** to begin without pre-selecting an account.
+
+### What Each Card Shows
+
+- **Customer & Deal Header**: Customer name, company, industry, city, title, deal stage pill, INR amount, and active competitor.
+- **What You Missed**: Highlights the single highest-value unanswered discovery question with an inline quick-answer input, plus a live 6-slot checklist (`decision_maker`, `budget`, `timeline`, `competitor`, `pain`, `next_step`) where known facts display a `✓`.
+- **Can It Convert?**: Live GBDT conversion probability, Tier pill (`A` / `B` / `C`), top 3 drivers, and session score movement (`▲` / `▼`) as new answers arrive.
+- **Best Time to Call**: 2–3 recommended IST call windows with concise rationales.
+- **Industry Proof (Meera)**: 1–3 peer customers in the same industry using Meera with concrete stage/value/signal benefits to cite on the call.
+- **Talking Points & Private Notes**: Collapsible brief with an opening line, 3–5 talking points, and an internal summary marked **Private — only visible to you**.
+- **Coach Chat**: Multi-turn chat thread (coach left, rep right) with Enter-to-send and typing indicator.
+- **Schedule Meeting & Save Notes**: Inline `datetime-local` scheduler (writes to `events` and `activities`) and **Save private note** button (writes to `notes` without creating a deal plan).
+
+### Gap-Question Priority
+
+The coach never re-asks a slot that is already filled in CRM or chat. Missing slots are asked one at a time in strict priority order:
+
+1. `customer` identity (blank sessions only)
+2. `decision_maker`
+3. `budget` / `amount`
+4. `timeline`
+5. `competitor`
+6. `pain`
+7. `next_step`
+
+### Best-Time Rules (Deterministic)
+
+`app/coach.py:best_time(deal, customer, now)` produces 2–3 deterministic IST call windows:
+
+- `touches >= 4` → urgent **Today / Tomorrow 10:30–12:00 IST** window before momentum cools.
+- Slow reply latency (`reply_latency_hours >= 20`) → earlier morning **Tue–Thu 09:30–11:00 IST** window.
+- `retail` or `trading` industry → **Tue–Fri 15:00–17:00 IST** (avoids Monday mornings and Saturday dispatches).
+- Owner / senior decision-maker → **Tue–Thu 11:00–13:00 IST** mid-week late morning.
+- Fallback wrap-up window → **Wed–Thu 16:00–17:30 IST**.
+
+### Proof-Point Rule
+
+Peer proof points are selected from other CRM customers in the **same industry** whose deals are won or in advanced stages (`won > negotiation > proposal > qualified`), falling back to all won/advanced deals when no same-industry peer exists. Each proof derives its benefit from deal stage, INR amount, touch count, and enrichment signals.
+
+### Sales Coach API Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/coach` | List recent coach sessions (customer/company, timestamp, last message snippet) |
+| `POST` | `/api/coach/start` | Start a session (`{customer_id?, rep?}`) and return full session payload |
+| `GET` | `/api/coach/{session_id}` | Fetch persisted session state |
+| `POST` | `/api/coach/{session_id}/reply` | Send rep message (`{message}`), extract slot updates, re-score conversion, and get coach reply |
+| `POST` | `/api/coach/{session_id}/schedule` | Book a meeting (`{start, title?, attendees?}`) into `events` & `activities` |
+| `POST` | `/api/coach/{session_id}/save-note` | Persist the session's private notes into CRM `notes` |
+
+---
+
 ## 5-Step Demo Script
 
 1. **Check active engine**: Open `http://localhost:3012` and verify the top-bar engine badge (`Gemini` or `DeepSeek fallback · mock-apollo`).

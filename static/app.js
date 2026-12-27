@@ -16,6 +16,8 @@
     audioChunks: [],
     recordStartTs: null,
     recordTimerId: null,
+    coachSession: null,
+    coachBusy: false,
   };
 
   const el = (id) => document.getElementById(id);
@@ -105,15 +107,24 @@
 
   function switchScreen(screenName) {
     showAlert("");
+    const isCoach = screenName === "coach";
     const isNote = screenName === "note";
+    const isPipeline = screenName === "pipeline";
+
+    el("screen-coach").classList.toggle("hidden", !isCoach);
     el("screen-note").classList.toggle("hidden", !isNote);
-    el("screen-pipeline").classList.toggle("hidden", isNote);
+    el("screen-pipeline").classList.toggle("hidden", !isPipeline);
+
+    el("nav-coach").classList.toggle("active", isCoach);
     el("nav-note").classList.toggle("active", isNote);
-    el("nav-pipeline").classList.toggle("active", !isNote);
-    if (!isNote) {
+    el("nav-pipeline").classList.toggle("active", isPipeline);
+
+    if (isPipeline) {
       el("deal-detail-view").classList.add("hidden");
       el("pipeline-list-view").classList.remove("hidden");
       loadDeals();
+    } else if (isCoach) {
+      loadCoachRecentSessions();
     }
   }
 
@@ -1084,8 +1095,550 @@
     });
   }
 
+  // --- Sales Coach Screen ---
+  function defaultScheduleDateTime() {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}T11:00`;
+  }
+
+  async function runCoachCustomerSearch(q) {
+    const box = el("coach-customer-results");
+    if (!box) return;
+    try {
+      const list = await apiJson(`/api/customers?q=${encodeURIComponent(q || "")}`);
+      if (!list.length) {
+        box.innerHTML = `<div class="card-subtitle">No matching customers found. Try another search or start a blank chat.</div>`;
+        return;
+      }
+      box.innerHTML = list
+        .slice(0, 6)
+        .map(
+          (c) => `
+          <button type="button" class="candidate-option coach-cust-pick" data-cid="${c.id}">
+            <span>
+              <strong>${escapeHtml(c.name)}</strong> · ${escapeHtml(c.company || "")}
+              <span style="display:block;font-size:0.78rem;color:var(--text-secondary);">
+                ${escapeHtml((c.industry || "B2B").replace(/_/g, " "))}${c.city ? " · " + escapeHtml(c.city) : ""}${c.title ? " · " + escapeHtml(c.title) : ""}
+              </span>
+            </span>
+            <span class="small-badge emerald">Coach</span>
+          </button>
+        `
+        )
+        .join("");
+
+      box.querySelectorAll(".coach-cust-pick").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          startCoachSession(Number(btn.dataset.cid));
+        });
+      });
+    } catch (err) {
+      box.innerHTML = `<div class="card-subtitle">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function loadCoachRecentSessions() {
+    const wrap = el("coach-recent-wrap");
+    const box = el("coach-recent-sessions");
+    if (!wrap || !box) return;
+    try {
+      const sessions = await apiJson("/api/coach");
+      if (!sessions || !sessions.length) {
+        wrap.classList.add("hidden");
+        return;
+      }
+      wrap.classList.remove("hidden");
+      box.innerHTML = sessions
+        .slice(0, 4)
+        .map(
+          (s) => `
+          <button type="button" class="candidate-option coach-session-pick" data-sid="${escapeHtml(s.id)}">
+            <span>
+              <strong>${escapeHtml(s.customer_name || "Blank session")}</strong>${s.company ? " · " + escapeHtml(s.company) : ""}
+              <span style="display:block;font-size:0.78rem;color:var(--text-secondary);">${escapeHtml(s.last_message || "")}</span>
+            </span>
+            <span class="small-badge">Resume</span>
+          </button>
+        `
+        )
+        .join("");
+      box.querySelectorAll(".coach-session-pick").forEach((btn) => {
+        btn.addEventListener("click", () => openCoachSession(btn.dataset.sid));
+      });
+    } catch (_err) {
+      wrap.classList.add("hidden");
+    }
+  }
+
+  async function openCoachSession(sessionId) {
+    showAlert("");
+    el("coach-picker-card").classList.add("hidden");
+    el("coach-session-view").classList.add("hidden");
+    el("coach-loading").classList.remove("hidden");
+    try {
+      const session = await apiJson(`/api/coach/${encodeURIComponent(sessionId)}`);
+      state.coachSession = session;
+      renderCoachSession(session);
+    } catch (err) {
+      el("coach-loading").classList.add("hidden");
+      el("coach-picker-card").classList.remove("hidden");
+      showAlert(err.message || "Could not load coach session.");
+    }
+  }
+
+  async function startCoachSession(customerId) {
+    showAlert("");
+    el("coach-picker-card").classList.add("hidden");
+    el("coach-session-view").classList.add("hidden");
+    el("coach-loading").classList.remove("hidden");
+
+    const repVal = (el("coach-rep-input") && el("coach-rep-input").value.trim()) || "Priya";
+    if (el("rep-input")) el("rep-input").value = repVal;
+
+    const payload = { rep: repVal };
+    if (customerId !== null && customerId !== undefined) {
+      payload.customer_id = customerId;
+    }
+
+    try {
+      const session = await apiJson("/api/coach/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.coachSession = session;
+      renderCoachSession(session);
+    } catch (err) {
+      el("coach-loading").classList.add("hidden");
+      el("coach-picker-card").classList.remove("hidden");
+      showAlert(err.message || "Could not start sales coach session.");
+    }
+  }
+
+  function renderSlotsChecklistHtml(slots) {
+    const s = slots || {};
+    const items = [
+      {
+        label: "Decision maker",
+        filled: s.decision_maker !== null && s.decision_maker !== undefined,
+        val:
+          s.decision_maker === true
+            ? "Confirmed"
+            : s.decision_maker === false
+            ? "Not yet engaged"
+            : "Unknown",
+      },
+      {
+        label: "Budget",
+        filled: Boolean(s.budget || s.amount),
+        val: s.amount ? formatInr(s.amount) : s.budget || "Missing",
+      },
+      {
+        label: "Timeline",
+        filled: Boolean(s.timeline),
+        val: s.timeline || "Missing",
+      },
+      {
+        label: "Competitor",
+        filled: Boolean(s.competitor),
+        val: s.competitor || "Unknown",
+      },
+      {
+        label: "Pain point",
+        filled: Boolean(s.pain),
+        val: s.pain || "Missing",
+      },
+      {
+        label: "Next step",
+        filled: Boolean(s.next_step),
+        val: s.next_step || "Missing",
+      },
+    ];
+
+    return `
+      <div class="slots-checklist">
+        ${items
+          .map(
+            (it) => `
+            <div class="slot-item ${it.filled ? "filled" : ""}">
+              <span class="slot-mark" aria-hidden="true">${it.filled ? "✓" : "○"}</span>
+              <span class="slot-text">
+                <span class="slot-name">${escapeHtml(it.label)}</span>
+                <span class="slot-val">${escapeHtml(it.val)}</span>
+              </span>
+            </div>
+          `
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
+  function renderCoachSession(session, toastMsg) {
+    el("coach-loading").classList.add("hidden");
+    const view = el("coach-session-view");
+    view.classList.remove("hidden");
+
+    const cust = session.customer;
+    const deal = session.deal;
+    const slots = session.slots || {};
+    const conv = session.conversion || { probability: 0.5, tier: "B", drivers: [], movement: 0 };
+    const pct = Math.round(Number(conv.probability || 0) * 100);
+    const mvPct = Math.round(Number(conv.movement || 0) * 100);
+    const engineLabel = session.engine === "gemini" ? "Gemini" : "fallback";
+    const engineCls = session.engine === "gemini" ? "emerald" : "amber";
+
+    let movementHtml = "";
+    if (mvPct > 0) {
+      movementHtml = `<span class="movement-pill up">▲ +${mvPct}%</span>`;
+    } else if (mvPct < 0) {
+      movementHtml = `<span class="movement-pill down">▼ ${mvPct}%</span>`;
+    }
+
+    const headerTitle = cust
+      ? `${escapeHtml(cust.name)} · ${escapeHtml(cust.company || "")}`
+      : "Blank Coaching Session";
+    const headerSub = cust
+      ? `${escapeHtml((cust.industry || "B2B").replace(/_/g, " "))}${cust.city ? " · " + escapeHtml(cust.city) : ""}${cust.title ? " · " + escapeHtml(cust.title) : ""}`
+      : "Tell the coach which customer or industry you are working on.";
+
+    const stageLabel = slots.stage || (deal && deal.stage) || "discovery";
+    const amtLabel = slots.amount || (deal && deal.amount);
+    const compLabel = slots.competitor || (deal && deal.competitor);
+
+    const bestTimeHtml = (session.best_time || []).length
+      ? session.best_time
+          .map(
+            (w) => `
+            <div class="timing-item">
+              <div class="timing-window">${escapeHtml(w.window)}</div>
+              <div class="timing-why">${escapeHtml(w.why)}</div>
+            </div>
+          `
+          )
+          .join("")
+      : `<div class="card-subtitle">No timing windows available yet.</div>`;
+
+    const proofHtml = (session.proof || []).length
+      ? session.proof
+          .map(
+            (p) => `
+            <div class="proof-chip">
+              <div class="proof-head">
+                <span>${escapeHtml(p.company)} · ${escapeHtml((p.industry || "").replace(/_/g, " "))}</span>
+                <span class="small-badge">${escapeHtml(p.stage)}${p.amount ? " · " + formatInr(p.amount) : ""}</span>
+              </div>
+              <div class="proof-benefit">Clients like ${escapeHtml(p.company)} use Meera — ${escapeHtml(p.benefit)}</div>
+            </div>
+          `
+          )
+          .join("")
+      : `<div class="card-subtitle">No peer proof points loaded yet.</div>`;
+
+    const notesObj = session.notes || {};
+    const tpHtml = (notesObj.talking_points || []).length
+      ? `<ul class="prep-questions">${notesObj.talking_points.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>`
+      : `<div class="card-subtitle">Talking points will update as you chat.</div>`;
+
+    const messagesHtml = (session.messages || [])
+      .map(
+        (m) => `
+        <div class="chat-bubble ${m.role === "rep" ? "rep" : "coach"}">
+          <div class="chat-role">${m.role === "rep" ? escapeHtml(session.rep || "Rep") : "Meera Coach"}</div>
+          <div>${escapeHtml(m.content)}</div>
+        </div>
+      `
+      )
+      .join("");
+
+    const sched = session.scheduled;
+    const bookedHtml = sched
+      ? `<div class="booked-banner">Booked: ${escapeHtml(sched.title || "Follow-up call")} · ${escapeHtml(sched.start || "")}${sched.attendees ? " · " + escapeHtml(sched.attendees) : ""}</div>`
+      : "";
+
+    const defaultStart = (sched && sched.start) || defaultScheduleDateTime();
+    const defaultTitle = (sched && sched.title) || "Follow-up call";
+
+    view.innerHTML = `
+      <div class="coach-top-actions">
+        <button id="btn-coach-switch" class="btn btn-secondary" type="button">Change customer</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="small-badge ${engineCls}">Coach: ${escapeHtml(engineLabel)}</span>
+          <span class="small-badge">Session ${escapeHtml(session.session_id)}</span>
+        </div>
+      </div>
+
+      <!-- Session summary card -->
+      <div class="card">
+        <div class="deal-card-top">
+          <div>
+            <h1 class="card-title">${headerTitle}</h1>
+            <p class="card-subtitle">${headerSub}</p>
+          </div>
+          <span class="stage-pill">${escapeHtml(stageLabel)}</span>
+        </div>
+        <div class="badge-row">
+          <span class="small-badge emerald">Amount: ${amtLabel ? formatInr(amtLabel) : "Unspecified"}</span>
+          <span class="small-badge ${compLabel && compLabel !== "none" ? "amber" : ""}">Competitor: ${escapeHtml(compLabel || "None noted")}</span>
+          ${deal && deal.title ? `<span class="small-badge">${escapeHtml(deal.title)}</span>` : ""}
+        </div>
+      </div>
+
+      <div class="plan-grid">
+        <!-- Main column: Gaps + Chat + Schedule/Save -->
+        <div>
+          <!-- What you missed card -->
+          <div class="card">
+            <h2 class="card-title" style="font-size:1.02rem;margin-bottom:10px;">What you missed</h2>
+            <div class="coach-missed-box ${session.next_question ? "" : "complete"}">
+              <div class="coach-missed-label">${session.next_question ? "Next high-value question" : "Discovery checklist complete"}</div>
+              <p class="coach-missed-q">${
+                session.next_question
+                  ? escapeHtml(session.next_question)
+                  : "All core deal gaps are filled. Lock your call slot or save private notes below."
+              }</p>
+              ${
+                session.next_question
+                  ? `
+                  <div class="coach-inline-reply">
+                    <label for="coach-quick-reply" class="sr-only">Quick answer to coach question</label>
+                    <input id="coach-quick-reply" type="text" placeholder="Type quick answer..." />
+                    <button id="btn-coach-quick-send" class="btn btn-primary" type="button">Answer</button>
+                  </div>
+                `
+                  : ""
+              }
+            </div>
+            <div class="field-label">Deal context checklist</div>
+            ${renderSlotsChecklistHtml(slots)}
+          </div>
+
+          <!-- Chat thread card -->
+          <div class="card">
+            <h2 class="card-title" style="font-size:1.02rem;margin-bottom:8px;">Coach chat</h2>
+            <div id="coach-chat-thread" class="chat-thread">${messagesHtml}</div>
+            <div id="coach-typing" class="typing-indicator hidden">Coach is thinking...</div>
+            <div class="chat-compose">
+              <label for="coach-chat-input" class="sr-only">Message your sales coach</label>
+              <input id="coach-chat-input" type="text" placeholder="Share deal details, objections, budget, or timeline..." />
+              <button id="btn-coach-send" class="btn btn-primary" type="button">Send</button>
+            </div>
+          </div>
+
+          <!-- Schedule & Save note card -->
+          <div class="card">
+            <h2 class="card-title" style="font-size:1.02rem;margin-bottom:10px;">Schedule meeting &amp; save notes</h2>
+            <div class="two-col-fields">
+              <div>
+                <label class="field-label" for="coach-sched-start">Date &amp; time</label>
+                <input id="coach-sched-start" type="datetime-local" value="${escapeHtml(defaultStart.slice(0, 16))}" />
+              </div>
+              <div>
+                <label class="field-label" for="coach-sched-title">Meeting title</label>
+                <input id="coach-sched-title" type="text" value="${escapeHtml(defaultTitle)}" placeholder="Follow-up call" />
+              </div>
+            </div>
+            <div class="footer-actions" style="margin-top:12px;">
+              <button id="btn-coach-schedule" class="btn btn-primary" type="button">Schedule meeting</button>
+              <button id="btn-coach-save-note" class="btn btn-secondary" type="button">Save private note</button>
+            </div>
+            ${bookedHtml}
+            <div id="coach-toast" class="toast-inline ${toastMsg ? "" : "hidden"}">${escapeHtml(toastMsg || "")}</div>
+          </div>
+        </div>
+
+        <!-- Side column: Conversion + Call timing + Proof + Talking points/private notes -->
+        <div>
+          <!-- Conversion meter -->
+          <div class="card">
+            <div class="plan-header-bar" style="margin-bottom:6px;">
+              <strong>Can it convert?</strong>
+              ${movementHtml}
+            </div>
+            <div class="prob-hero">
+              <span class="prob-number">${pct}%</span>
+              <div>
+                <span class="tier-pill tier-${escapeHtml(conv.tier)}">Tier ${escapeHtml(conv.tier)}</span>
+                <span class="small-badge">${escapeHtml(conv.engine || "gbdt")}</span>
+              </div>
+            </div>
+            <div class="prob-bar-track">
+              <div class="prob-bar-fill tier-${escapeHtml(conv.tier)}" style="width:${pct}%"></div>
+            </div>
+            <div class="field-label">Top drivers</div>
+            <div>${renderDriversHtml(conv.drivers)}</div>
+          </div>
+
+          <!-- Call timing -->
+          <div class="card">
+            <h2 class="card-title" style="font-size:1.02rem;margin-bottom:10px;">Best time to call</h2>
+            ${bestTimeHtml}
+          </div>
+
+          <!-- Proof points -->
+          <div class="card">
+            <h2 class="card-title" style="font-size:1.02rem;margin-bottom:10px;">Industry proof (Meera)</h2>
+            ${proofHtml}
+          </div>
+
+          <!-- Talking points & private notes -->
+          <details class="plan-section" open>
+            <summary>
+              <span>Talking points &amp; private notes</span>
+              <span class="summary-chevron">v</span>
+            </summary>
+            <div class="section-body">
+              ${
+                notesObj.opening_line
+                  ? `<div class="prep-block" style="margin-bottom:10px;"><strong>Opening line</strong><div>${escapeHtml(notesObj.opening_line)}</div></div>`
+                  : ""
+              }
+              <div class="field-label">What to say</div>
+              ${tpHtml}
+              <div class="private-notes-box">
+                <div class="private-label">Private — only visible to you</div>
+                <div style="font-size:0.86rem;color:var(--text-main);">${escapeHtml(notesObj.private_notes || "Notes will populate as you discuss the deal.")}</div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    `;
+
+    // Scroll chat thread to bottom
+    const thread = el("coach-chat-thread");
+    if (thread) thread.scrollTop = thread.scrollHeight;
+
+    bindCoachSessionEvents();
+  }
+
+  function bindCoachSessionEvents() {
+    el("btn-coach-switch").addEventListener("click", () => {
+      showAlert("");
+      el("coach-session-view").classList.add("hidden");
+      el("coach-picker-card").classList.remove("hidden");
+      loadCoachRecentSessions();
+      runCoachCustomerSearch(el("coach-customer-search").value.trim());
+    });
+
+    const quickInp = el("coach-quick-reply");
+    const quickBtn = el("btn-coach-quick-send");
+    if (quickInp && quickBtn) {
+      quickBtn.addEventListener("click", () => sendCoachReply(quickInp.value));
+      quickInp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          sendCoachReply(quickInp.value);
+        }
+      });
+    }
+
+    const chatInp = el("coach-chat-input");
+    const sendBtn = el("btn-coach-send");
+    if (chatInp && sendBtn) {
+      sendBtn.addEventListener("click", () => sendCoachReply(chatInp.value));
+      chatInp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          sendCoachReply(chatInp.value);
+        }
+      });
+    }
+
+    el("btn-coach-schedule").addEventListener("click", scheduleCoachMeeting);
+    el("btn-coach-save-note").addEventListener("click", saveCoachPrivateNote);
+  }
+
+  async function sendCoachReply(rawText) {
+    if (!state.coachSession || state.coachBusy) return;
+    const message = (rawText || "").trim();
+    if (!message) {
+      showAlert("Type a reply to send to the coach.");
+      return;
+    }
+    showAlert("");
+    state.coachBusy = true;
+
+    const typingEl = el("coach-typing");
+    const sendBtn = el("btn-coach-send");
+    const quickBtn = el("btn-coach-quick-send");
+    if (typingEl) typingEl.classList.remove("hidden");
+    if (sendBtn) sendBtn.disabled = true;
+    if (quickBtn) quickBtn.disabled = true;
+
+    try {
+      const updated = await apiJson(`/api/coach/${encodeURIComponent(state.coachSession.session_id)}/reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message }),
+      });
+      state.coachSession = updated;
+      renderCoachSession(updated);
+    } catch (err) {
+      showAlert(err.message || "Could not send message to coach.");
+      if (typingEl) typingEl.classList.add("hidden");
+      if (sendBtn) sendBtn.disabled = false;
+      if (quickBtn) quickBtn.disabled = false;
+    } finally {
+      state.coachBusy = false;
+    }
+  }
+
+  async function scheduleCoachMeeting() {
+    if (!state.coachSession) return;
+    showAlert("");
+    const startVal = (el("coach-sched-start") && el("coach-sched-start").value.trim()) || "";
+    const titleVal = (el("coach-sched-title") && el("coach-sched-title").value.trim()) || "Follow-up call";
+    if (!startVal) {
+      showAlert("Pick a date and time before scheduling.");
+      return;
+    }
+    const btn = el("btn-coach-schedule");
+    btn.disabled = true;
+    btn.textContent = "Scheduling...";
+    try {
+      const res = await apiJson(`/api/coach/${encodeURIComponent(state.coachSession.session_id)}/schedule`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start: startVal, title: titleVal }),
+      });
+      state.coachSession = res.session;
+      renderCoachSession(res.session, `Meeting scheduled: ${res.event.title} at ${res.event.start}`);
+    } catch (err) {
+      showAlert(err.message || "Could not schedule meeting.");
+      btn.disabled = false;
+      btn.textContent = "Schedule meeting";
+    }
+  }
+
+  async function saveCoachPrivateNote() {
+    if (!state.coachSession) return;
+    showAlert("");
+    const btn = el("btn-coach-save-note");
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    try {
+      const res = await apiJson(`/api/coach/${encodeURIComponent(state.coachSession.session_id)}/save-note`, {
+        method: "POST",
+      });
+      state.coachSession = res.session;
+      renderCoachSession(res.session, `Private note saved to CRM (Note #${res.note_id}).`);
+      const stats = await apiJson("/api/stats");
+      renderStats(stats);
+    } catch (err) {
+      showAlert(err.message || "Could not save private note.");
+      btn.disabled = false;
+      btn.textContent = "Save private note";
+    }
+  }
+
   // --- Wire top-level listeners ---
   function init() {
+    el("nav-coach").addEventListener("click", () => switchScreen("coach"));
     el("nav-note").addEventListener("click", () => switchScreen("note"));
     el("nav-pipeline").addEventListener("click", () => switchScreen("pipeline"));
     el("btn-mic").addEventListener("click", toggleMic);
@@ -1095,6 +1648,17 @@
       el("note-textarea").focus();
     });
     el("btn-submit-note").addEventListener("click", submitTypedNote);
+
+    const coachSearch = el("coach-customer-search");
+    if (coachSearch) {
+      coachSearch.addEventListener("input", () => {
+        runCoachCustomerSearch(coachSearch.value.trim());
+      });
+    }
+    const blankBtn = el("btn-coach-blank");
+    if (blankBtn) {
+      blankBtn.addEventListener("click", () => startCoachSession(null));
+    }
 
     document.querySelectorAll("#tier-filters .chip-btn").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -1106,6 +1670,8 @@
     });
 
     loadHealthAndStats();
+    runCoachCustomerSearch("");
+    loadCoachRecentSessions();
   }
 
   document.addEventListener("DOMContentLoaded", init);

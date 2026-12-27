@@ -473,10 +473,322 @@ def _local_extract_prep(prompt: str) -> dict[str, Any]:
     }
 
 
+def _parse_coach_budget(text: str) -> int | None:
+    amt = _parse_inr_amount(text)
+    if amt is not None:
+        return amt
+    m_bud_lakh = re.search(
+        r"\b(?:budget|amount|price|pricing|quote|cost|spend|ticket|value)\s*(?:is|of|around|about|:|-|at)?\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|lac|lacs)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if m_bud_lakh:
+        return int(round(float(m_bud_lakh.group(1)) * 100000))
+    m_bud_k = re.search(
+        r"\b(?:budget|amount|price|pricing|quote|cost|spend|ticket|value)\s*(?:is|of|around|about|:|-|at)?\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*k\b",
+        text,
+        re.IGNORECASE,
+    )
+    if m_bud_k:
+        return int(round(float(m_bud_k.group(1)) * 1000))
+    m_bud = re.search(
+        r"\b(?:budget|amount|price|pricing|quote|cost|spend|ticket|value)\s*(?:is|of|around|about|:|-|at)?\s*(?:₹|rs\.?|inr)?\s*([\d,]{3,12})\b",
+        text,
+        re.IGNORECASE,
+    )
+    if m_bud:
+        digits = m_bud.group(1).replace(",", "")
+        if digits.isdigit():
+            return int(digits)
+    return None
+
+
+def _extract_coach_slot_updates(rep_message: str, current_slots: dict[str, Any]) -> dict[str, str | int | bool | None]:
+    msg = (rep_message or "").strip()
+    if not msg:
+        return {}
+    low = msg.lower()
+    updates: dict[str, str | int | bool | None] = {}
+
+    # 1. Decision maker
+    if re.search(
+        r"\b(not\s+(?:the\s+)?decision\s*maker|need(?:s)?\s+to\s+ask\s+(?:boss|owner|director|md|partner)|no\s+decision\s*maker|only\s+evaluating|doesn'?t\s+sign\s+off)\b",
+        low,
+    ):
+        updates["decision_maker"] = False
+    elif re.search(
+        r"\b(owner|founder|partner|director|proprietor|md|ceo|decision\s*maker|boss)\b.*\b(sign(?:s)?\s*off|approv\w*|decid\w*|confirm\w*|yes|on\s*board|join\w*|involved|himself|herself)\b"
+        r"|\b(sign(?:s)?\s*off|approv\w*|authority)\b.*\b(owner|founder|partner|director|proprietor|md|ceo|decision\s*maker)\b"
+        r"|\b(yes[, ]+(?:he|she|they|the\s+owner|owner|founder|director|partner)\s+(?:is|signs|approves|decides|will))\b"
+        r"|\bdecision\s*maker\s*(?:is|:)?\s*(?:yes|confirmed|true|owner|founder|director|partner)\b",
+        low,
+    ):
+        updates["decision_maker"] = True
+
+    # 2. Budget / amount
+    amt = _parse_coach_budget(msg)
+    if amt is not None and amt > 0:
+        updates["amount"] = amt
+        updates["budget"] = str(amt)
+
+    # 3. Timeline
+    tl_patterns = [
+        r"\b(live\s+by\s+[a-z0-9 ,/-]{3,35})",
+        r"\b(go\s+live\s+(?:by|in)\s+[a-z0-9 ,/-]{3,35})",
+        r"\b(by\s+(?:next|this)\s+(?:week|month|quarter|year|monday|tuesday|wednesday|thursday|friday|saturday))\b",
+        r"\b(end\s+of\s+(?:this\s+|next\s+)?(?:week|month|quarter|year))\b",
+        r"\b(within\s+\d+\s+(?:days?|weeks?|months?))\b",
+        r"\b(in\s+\d+\s+(?:days?|weeks?|months?))\b",
+        r"\b((?:next|this)\s+(?:week|month|quarter))\b",
+        r"\b(q[1-4](?:\s*20\d{2})?)\b",
+        r"\b(by\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+\d{1,2})?)\b",
+        r"\b(immediately|asap|this\s+friday|tomorrow)\b",
+    ]
+    for pat in tl_patterns:
+        tm = re.search(pat, low, re.IGNORECASE)
+        if tm:
+            val = re.sub(r"^(?:live\s+by|go\s+live\s+(?:by|in))\s+", "", tm.group(1).strip(" .,;"))
+            updates["timeline"] = val
+            break
+
+    # 4. Competitor
+    if re.search(r"\b(no\s+competitor|not\s+evaluating\s+anyone|only\s+looking\s+at\s+(?:us|meera)|none\s+other)\b", low):
+        updates["competitor"] = "none"
+    else:
+        comp_m = re.search(
+            r"\b(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Tally|Vyapar|Odoo)\b",
+            msg,
+            re.IGNORECASE,
+        )
+        if comp_m:
+            updates["competitor"] = comp_m.group(1).strip()
+
+    # 5. Pain point
+    pain_m = re.search(
+        r"\b(?:pain|problem|challenge|issue|struggl\w*|bottleneck|frustrat\w*|losing|tracks?\s+on|manual\w*|stuck\s+with)\b([^.!?]{0,120})",
+        msg,
+        re.IGNORECASE,
+    )
+    if pain_m:
+        snippet = pain_m.group(0).strip(" .,;")
+        if len(snippet) >= 6:
+            updates["pain"] = snippet[:140]
+    elif re.search(r"\b(whatsapp|excel|spreadsheet|paper|missed\s+follow|no\s+visibility|rep\s+updates|erp\s+reporting|slow\s+quoting|manual\s+entry)\b", low):
+        updates["pain"] = msg[:140]
+
+    # 6. Next step
+    ns_m = re.search(
+        r"\b(?:next\s+step|will\s+send|going\s+to\s+send|schedule|book|demo|pilot|trial|sign[-\s]?off|proposal|quotation|follow[-\s]?up\s+call|onboarding)\b([^.!?]{0,90})",
+        msg,
+        re.IGNORECASE,
+    )
+    if ns_m:
+        ns_val = ns_m.group(0).strip(" .,;")
+        if len(ns_val) >= 4:
+            updates["next_step"] = ns_val[:120]
+
+    # 7. Stage (only if explicitly stated)
+    if re.search(r"\b(closed\s+won|signed\s+the\s+contract|paid\s+the\s+invoice)\b", low):
+        updates["stage"] = "won"
+    elif re.search(r"\b(negotiating|negotiation|final\s+terms|discount\s+discussion)\b", low):
+        updates["stage"] = "negotiation"
+    elif re.search(r"\b(sent\s+(?:the\s+)?proposal|proposal\s+stage|commercial\s+quote\s+sent)\b", low):
+        updates["stage"] = "proposal"
+    elif re.search(r"\b(qualified|demo\s+completed)\b", low):
+        updates["stage"] = "qualified"
+
+    # 8. Industry (useful for blank sessions)
+    if not current_slots.get("industry"):
+        ind_aliases = {
+            "trading": "trading",
+            "trader": "trading",
+            "wholesale": "trading",
+            "distributor": "trading",
+            "manufacturing": "manufacturing",
+            "factory": "manufacturing",
+            "manufacturer": "manufacturing",
+            "retail": "retail",
+            "store": "retail",
+            "interior": "interior_design",
+            "logistics": "logistics",
+            "freight": "logistics",
+            "cold chain": "logistics",
+            "it services": "it_services",
+            "software": "it_services",
+            "food": "food_processing",
+            "spice": "food_processing",
+            "healthcare": "healthcare",
+            "pharma": "healthcare",
+            "hospital": "healthcare",
+            "clinic": "healthcare",
+        }
+        for kw, ind in ind_aliases.items():
+            if kw in low:
+                updates["industry"] = ind
+                break
+
+    return updates
+
+
+def _local_extract_coach(prompt: str) -> dict[str, Any]:
+    def _grab(label: str, default: str = "") -> str:
+        m = re.search(rf"^{label}:\s*(.+)$", prompt, re.MULTILINE)
+        return m.group(1).strip() if m else default
+
+    customer = _grab("CUSTOMER", "")
+    company = _grab("COMPANY", "")
+    industry = _grab("INDUSTRY", "B2B")
+    stage = _grab("STAGE", "qualified")
+    amount_raw = _grab("AMOUNT", "")
+    conv_pct = _grab("CONVERSION_PCT", "50%")
+    conv_tier = _grab("CONVERSION_TIER", "B")
+    best_win = _grab("BEST_TIME_WINDOW", "Tue–Thu 11:00–13:00 IST")
+    rep_message = _grab("REP_MESSAGE", "")
+    suggested_q = _grab("SUGGESTED_NEXT_QUESTION", "")
+
+    current_slots: dict[str, Any] = {}
+    slots_raw = _grab("CURRENT_SLOTS_JSON", "{}")
+    try:
+        current_slots = json.loads(slots_raw)
+    except Exception:
+        current_slots = {}
+
+    proof_list: list[dict[str, Any]] = []
+    proof_raw = _grab("PROOF_JSON", "[]")
+    try:
+        proof_list = json.loads(proof_raw)
+    except Exception:
+        proof_list = []
+
+    slot_updates = _extract_coach_slot_updates(rep_message, current_slots)
+    merged = {**current_slots, **slot_updates}
+
+    # Build industry proof mention
+    proof_line = ""
+    first_proof = proof_list[0] if proof_list else None
+    if first_proof:
+        proof_line = (
+            f"Clients like {first_proof.get('company')} in {str(first_proof.get('industry', industry)).replace('_', ' ')} "
+            f"use Meera ({first_proof.get('benefit', 'streamlined field updates')})."
+        )
+
+    is_blank = not customer or customer.lower() in ("unknown", "none", "new prospect")
+    comp_display = company or "this account"
+    cust_display = customer or "the prospect"
+    ind_display = (merged.get("industry") or industry or "B2B").replace("_", " ")
+    amt_val = merged.get("amount") or amount_raw
+    comp_competitor = merged.get("competitor")
+    has_comp = bool(comp_competitor and str(comp_competitor).lower() not in ("none", "null", "n/a"))
+
+    if is_blank and not rep_message:
+        reply = (
+            "Ready to prep your next call. Tell me which customer or company you are working on, "
+            "and I will pull CRM context, win likelihood, and industry proof for Meera."
+        )
+        next_q = suggested_q or "Which customer or company are you preparing to call?"
+    elif rep_message:
+        ack_bits: list[str] = []
+        if slot_updates.get("decision_maker") is True:
+            ack_bits.append("decision-maker sign-off confirmed")
+        if slot_updates.get("amount"):
+            ack_bits.append(f"budget updated to INR {int(slot_updates['amount']):,}")
+        if slot_updates.get("timeline"):
+            ack_bits.append(f"target timeline set to {slot_updates['timeline']}")
+        if slot_updates.get("competitor"):
+            ack_bits.append(f"competitor noted ({slot_updates['competitor']})")
+        if slot_updates.get("pain"):
+            ack_bits.append("core pain captured")
+        if slot_updates.get("next_step"):
+            ack_bits.append(f"next step logged ({slot_updates['next_step']})")
+
+        ack_text = (
+            "Got it — " + ", ".join(ack_bits) + "."
+            if ack_bits
+            else f"Noted your update for {comp_display}."
+        )
+        outlook = f"Current win likelihood sits at {conv_pct} (Tier {conv_tier})."
+        q_part = suggested_q or f"Shall we lock a call slot during {best_win}?"
+        parts = [ack_text, outlook]
+        if proof_line:
+            parts.append(proof_line)
+        parts.append(q_part)
+        reply = " ".join(parts[:4])
+        next_q = suggested_q or None
+    else:
+        intro = (
+            f"Loaded {cust_display} at {comp_display} ({ind_display}, stage: {stage}"
+            + (f", INR {int(amt_val):,}" if str(amt_val).isdigit() else "")
+            + f"). Current conversion outlook is {conv_pct} (Tier {conv_tier})."
+        )
+        q_part = suggested_q or f"Want to schedule a call in the {best_win} window?"
+        parts = [intro]
+        if proof_line:
+            parts.append(proof_line)
+        parts.append(q_part)
+        reply = " ".join(parts)
+        next_q = suggested_q or None
+
+    talking_points: list[str] = [
+        f"Call during {best_win} and open with a concise 15-minute agenda focused on {comp_display}'s field team.",
+    ]
+    if first_proof:
+        talking_points.append(
+            f"Cite peer proof: {first_proof.get('company')} ({str(first_proof.get('industry', ind_display)).replace('_', ' ')}) uses Meera — {first_proof.get('benefit')}."
+        )
+    if has_comp:
+        talking_points.append(
+            f"Pre-empt {comp_competitor} objection: highlight Meera's 30-second voice-to-CRM flow with zero evening typing for ground reps."
+        )
+    else:
+        talking_points.append(
+            "Pre-empt adoption objection: show how field reps save ~4 minutes per visit with confirm-before-write voice updates on Meera."
+        )
+    if merged.get("timeline"):
+        talking_points.append(
+            f"Anchor onboarding backward from their {merged['timeline']} target so sign-off stays on track."
+        )
+    elif amt_val and str(amt_val).isdigit():
+        talking_points.append(
+            f"Confirm commercial scope around INR {int(amt_val):,} and propose a quick pilot start date."
+        )
+
+    known_summary_bits = [
+        f"Account: {cust_display} ({comp_display}, {ind_display}).",
+        f"Deal is in {stage} stage with {conv_pct} (Tier {conv_tier}) conversion probability.",
+    ]
+    if merged.get("decision_maker") is True:
+        known_summary_bits.append("Decision-maker alignment is confirmed.")
+    if merged.get("timeline"):
+        known_summary_bits.append(f"Target go-live timeline: {merged['timeline']}.")
+    if has_comp:
+        known_summary_bits.append(f"Active competitor in play: {comp_competitor}.")
+    if merged.get("pain"):
+        known_summary_bits.append(f"Key pain noted: {merged['pain']}.")
+    known_summary_bits.append(f"Recommended call window: {best_win}.")
+    private_notes = " ".join(known_summary_bits[:5])
+
+    first_name = cust_display.split()[0] if cust_display and not is_blank else "there"
+    opening_line = (
+        f"Hi {first_name}, thanks for taking a few minutes — I put together a quick Meera walkthrough tailored for {comp_display}"
+        + (f" based on how {first_proof['company']} runs field updates." if first_proof else ".")
+    )
+
+    return {
+        "slot_updates": slot_updates,
+        "reply": reply,
+        "next_question": next_q,
+        "talking_points": talking_points[:5],
+        "private_notes": private_notes,
+        "opening_line": opening_line,
+    }
+
+
 def _local_fallback(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> dict[str, Any]:
     json_schema = _schema_to_json(schema)
     props = json_schema.get("properties", {})
-    if "questions" in props and "likely_objection" in props:
+    if "slot_updates" in props and "talking_points" in props and "private_notes" in props:
+        raw = _local_extract_coach(prompt)
+    elif "questions" in props and "likely_objection" in props:
         raw = _local_extract_prep(prompt)
     else:
         raw = _local_extract_plan(prompt)

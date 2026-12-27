@@ -14,10 +14,17 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app import crm, llm, planner, predict, prep, stt
+from app import coach, crm, llm, planner, predict, prep, stt
 from app.config import BASE_DIR, detect_engines, get_db_path, get_port
 from app.db import get_conn, init_db, row_to_dict
-from app.models import ConfirmPlanRequest, NoteRequest, PrepBrief
+from app.models import (
+    CoachReplyRequest,
+    CoachScheduleRequest,
+    CoachStartRequest,
+    ConfirmPlanRequest,
+    NoteRequest,
+    PrepBrief,
+)
 
 STATIC_DIR = BASE_DIR / "static"
 
@@ -222,6 +229,65 @@ def prep_deal(deal_id: int, refresh: bool = Query(default=False)) -> dict[str, A
 @app.get("/api/stats")
 def stats() -> dict[str, Any]:
     return crm.get_stats()
+
+
+@app.get("/api/coach")
+def coach_list_sessions() -> list[dict[str, Any]]:
+    return coach.list_sessions()
+
+
+@app.post("/api/coach/start")
+def coach_start(req: CoachStartRequest | None = Body(default=None)) -> dict[str, Any]:
+    body = req or CoachStartRequest()
+    try:
+        return coach.start_session(customer_id=body.customer_id, rep=body.rep)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/coach/{session_id}")
+def coach_get_session(session_id: str) -> dict[str, Any]:
+    try:
+        return coach.get_session(session_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/coach/{session_id}/reply")
+def coach_reply(session_id: str, req: CoachReplyRequest) -> dict[str, Any]:
+    try:
+        return coach.reply(session_id=session_id, message=req.message)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/coach/{session_id}/schedule")
+def coach_schedule(session_id: str, req: CoachScheduleRequest) -> dict[str, Any]:
+    try:
+        return coach.schedule(
+            session_id=session_id,
+            start_iso=req.start,
+            title=req.title,
+            attendees=req.attendees,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/coach/{session_id}/save-note")
+def coach_save_note(session_id: str) -> dict[str, Any]:
+    try:
+        return coach.save_note(session_id=session_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 if __name__ == "__main__":

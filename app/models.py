@@ -128,3 +128,27 @@ class ConfirmPlanRequest(BaseModel):
     note: str | None = None
     tasks: list[TaskItem] | None = None
     meeting: MeetingItem | None = None
+
+
+class CoachTurn(BaseModel):
+    slot_updates: dict[str, str | int | bool | None] = Field(default_factory=dict)
+    reply: str
+    next_question: str | None = None
+    talking_points: list[str] = Field(default_factory=list)
+    private_notes: str = ""
+    opening_line: str | None = None
+
+
+class CoachStartRequest(BaseModel):
+    customer_id: int | None = None
+    rep: str = "Priya"
+
+
+class CoachReplyRequest(BaseModel):
+    message: str
+
+
+class CoachScheduleRequest(BaseModel):
+    start: str
+    title: str | None = None
+    attendees: str | None = None

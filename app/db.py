@@ -115,6 +115,27 @@ CREATE TABLE IF NOT EXISTS prep_briefs (
     deal_snapshot TEXT,
     created_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS coach_sessions (
+    id TEXT PRIMARY KEY,
+    customer_id INT,
+    deal_id INT,
+    rep TEXT,
+    slots TEXT,
+    last_probability REAL,
+    scheduled TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS coach_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    role TEXT,
+    content TEXT,
+    payload TEXT,
+    created_at TEXT
+);
 """
 
 
