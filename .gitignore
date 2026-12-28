@@ -8,3 +8,7 @@ data/app.db-wal
 __pycache__/
 .env
 docs/screenshots/
+pitch/render/
+
+# rendered deck previews
+pitch/render/
