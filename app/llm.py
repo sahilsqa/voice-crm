@@ -87,7 +87,7 @@ def _call_openai_compatible(
     endpoint = f"{base_url}/chat/completions"
     json_schema = _schema_to_json(schema)
     system_msg = (
-        "You are a precise JSON extraction engine for an Indian B2B field-sales CRM. "
+        "You are a precise JSON extraction engine for an Indian B2B sales CRM (Mera.work, an employee monitoring solution). "
         "Return ONLY valid JSON conforming strictly to this JSON schema:\n"
         + json.dumps(json_schema)
     )
@@ -420,9 +420,9 @@ def _local_extract_prep(prompt: str) -> dict[str, Any]:
 
     has_comp = competitor.lower() not in ("", "none", "null", "n/a")
     comp_clause = (
-        f"Compared against {competitor}, emphasize zero-typing 30-second voice updates for field staff with confirm-before-write safety."
+        f"Compared against {competitor}, emphasize Mera.work's automatic attendance, timesheet and activity tracking with zero manual reporting for managers."
         if has_comp
-        else "Highlight 4 minutes saved per field call and immediate pipeline visibility without evening data-entry backlog."
+        else "Highlight Mera.work's automatic attendance and productivity reporting — no manual registers, no missed time tracking."
     )
 
     return {
@@ -436,13 +436,13 @@ def _local_extract_prep(prompt: str) -> dict[str, Any]:
             f"If we lock the INR {amount_raw} tier for your active ground team, can we start a live 7-day field pilot this Monday?",
         ],
         "offer": (
-            f"Annual plan at INR {amount_raw} with guided onboarding for {company}'s field reps, "
-            f"WhatsApp/Hindi-English voice capture, and free setup of {industry} pipeline stages."
+            f"Annual plan at INR {amount_raw} with guided onboarding for {company}'s team, "
+            f"automatic attendance, timesheet and activity monitoring, and free setup of payroll-ready reports."
         ),
         "likely_objection": (
             f"\"{competitor} already bundles basic CRM seats\" — {comp_clause}"
             if has_comp
-            else f"\"Our field reps rarely update software consistently\" — {comp_clause}"
+            else f"\"Our managers still track attendance on paper registers\" — {comp_clause}"
         ),
         "opening_line": (
             f"Thanks for making time, {cust.split()[0]} — I brought a concise {stage} walkthrough tailored to {company}'s field workflow so you and your team can decide in 15 minutes."
@@ -535,7 +535,7 @@ def _extract_coach_slot_updates(rep_message: str, current_slots: dict[str, Any])
             break
 
     # 4. Competitor
-    if re.search(r"\b(no\s+competitor|not\s+evaluating\s+anyone|only\s+looking\s+at\s+(?:us|meera)|none\s+other)\b", low):
+    if re.search(r"\b(no\s+competitor|not\s+evaluating\s+anyone|only\s+looking\s+at\s+(?:us|mera\.work|mera)|none\s+other)\b", low):
         updates["competitor"] = "none"
     else:
         comp_m = re.search(
@@ -667,7 +667,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     if first_proof:
         proof_line = (
             f"Clients like {first_proof.get('company')} in {str(first_proof.get('industry', industry)).replace('_', ' ')} "
-            f"use Meera ({first_proof.get('benefit', 'streamlined field updates')})."
+            f"use Mera.work ({first_proof.get('benefit', 'streamlined employee monitoring and productivity reporting')})."
         )
 
     is_blank = not customer or customer.lower() in ("unknown", "none", "new prospect")
@@ -681,7 +681,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     if is_blank and not rep_message:
         reply = (
             "Ready to prep your next call. Tell me which customer or company you are working on, "
-            "and I will pull CRM context, win likelihood, and industry proof for Meera."
+            "and I will pull CRM context, win likelihood, and industry proof for Mera.work."
         )
         next_q = suggested_q or "Which customer or company are you preparing to call?"
     elif rep_message:
@@ -727,19 +727,19 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
         next_q = suggested_q or None
 
     talking_points: list[str] = [
-        f"Call during {best_win} and open with a concise 15-minute agenda focused on {comp_display}'s field team.",
+        f"Call during {best_win} and open with a concise 15-minute agenda focused on {comp_display}'s team tracking.",
     ]
     if first_proof:
         talking_points.append(
-            f"Cite peer proof: {first_proof.get('company')} ({str(first_proof.get('industry', ind_display)).replace('_', ' ')}) uses Meera — {first_proof.get('benefit')}."
+            f"Cite peer proof: {first_proof.get('company')} ({str(first_proof.get('industry', ind_display)).replace('_', ' ')}) uses Mera.work — {first_proof.get('benefit')}."
         )
     if has_comp:
         talking_points.append(
-            f"Pre-empt {comp_competitor} objection: highlight Meera's 30-second voice-to-CRM flow with zero evening typing for ground reps."
+            f"Pre-empt {comp_competitor} objection: highlight Mera.work's automatic attendance, timesheet and activity monitoring with zero manual reporting for managers."
         )
     else:
         talking_points.append(
-            "Pre-empt adoption objection: show how field reps save ~4 minutes per visit with confirm-before-write voice updates on Meera."
+            "Pre-empt adoption objection: show how Mera.work saves managers hours of manual attendance follow-up with automatic employee activity reports."
         )
     if merged.get("timeline"):
         talking_points.append(
@@ -767,8 +767,8 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
 
     first_name = cust_display.split()[0] if cust_display and not is_blank else "there"
     opening_line = (
-        f"Hi {first_name}, thanks for taking a few minutes — I put together a quick Meera walkthrough tailored for {comp_display}"
-        + (f" based on how {first_proof['company']} runs field updates." if first_proof else ".")
+        f"Hi {first_name}, thanks for taking a few minutes — I put together a quick Mera.work walkthrough tailored for {comp_display}"
+        + (f" based on how {first_proof['company']} tracks attendance and productivity." if first_proof else ".")
     )
 
     return {

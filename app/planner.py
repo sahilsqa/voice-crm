@@ -184,7 +184,7 @@ def match_customer_records(
 def _build_extraction_prompt(transcript: str, today: datetime) -> str:
     today_iso = today.date().isoformat()
     weekday_name = today.strftime("%A")
-    return f"""Extract a structured CRM update plan from this Indian field-sales rep voice note.
+    return f"""Extract a structured CRM update plan from this Indian sales rep voice note (Mera.work employee monitoring deals).
 
 TODAY_DATE: {today_iso} ({weekday_name})
 

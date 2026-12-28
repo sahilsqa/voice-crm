@@ -76,7 +76,7 @@ def call_prep(deal_id: int, force_refresh: bool = False) -> dict[str, Any]:
     notes_summary = " | ".join(n["body"] for n in recent_notes) if recent_notes else (deal.get("last_note") or "Initial outreach")
     tasks_summary = ", ".join(f"{t['title']} ({t.get('due_date') or 'no date'})" for t in open_tasks) or "None"
 
-    prompt = f"""Prepare a concise B2B field-sales call prep brief for the next customer conversation.
+    prompt = f"""Prepare a concise B2B call prep brief for selling Mera.work (employee monitoring: attendance, timesheets, activity tracking) to the next customer.
 
 CUSTOMER: {cust_name} ({title})
 COMPANY: {company}

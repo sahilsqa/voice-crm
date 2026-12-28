@@ -1,7 +1,7 @@
 # GroundVoice
 
-Voice-first CRM copilot for B2B ground sales reps (**meera.work × Odoo** demo).  
-A field rep talks for 30–60 seconds (or types a quick note) after a customer meeting; GroundVoice matches the customer, drafts a structured CRM update (deal stage, INR amount, summary note, follow-up task, calendar meeting), enriches the account, scores conversion likelihood with a Gradient Boosted Decision Tree model, and prepares a next-call brief. **Nothing is written to the CRM until the rep taps Confirm & write.**
+Voice-first CRM copilot for B2B sales reps selling **Mera.work** (mera.work), an employee monitoring solution (attendance, timesheets, activity monitoring, productivity reporting).  
+A sales rep talks for 30–60 seconds (or types a quick note) after a customer meeting; GroundVoice matches the customer, drafts a structured CRM update (deal stage, INR amount, summary note, follow-up task, calendar meeting), enriches the account, scores conversion likelihood with a Gradient Boosted Decision Tree model, and prepares a next-call brief. **Nothing is written to the CRM until the rep taps Confirm & write.**
 
 ---
 
@@ -103,7 +103,7 @@ GroundVoice ships a clean, light, mobile-first single-page app built with vanill
 
 ## Sales Coach
 
-The **Coach** screen is the default landing view in GroundVoice (alongside **New note** and **Pipeline**). Use it **before or during a deal** to prepare calls, uncover discovery gaps, check live win odds, get industry proof for **Meera** (`meera.work`), save private notes, and schedule meetings directly into the CRM.
+The **Coach** screen is the default landing view in GroundVoice (alongside **New note** and **Pipeline**). Use it **before or during a deal** to prepare calls, uncover discovery gaps, check live win odds, get industry proof for **Mera.work** (`mera.work`), save private notes, and schedule meetings directly into the CRM.
 
 ### How to Open
 
@@ -116,7 +116,7 @@ The **Coach** screen is the default landing view in GroundVoice (alongside **New
 - **What You Missed**: Highlights the single highest-value unanswered discovery question with an inline quick-answer input, plus a live 6-slot checklist (`decision_maker`, `budget`, `timeline`, `competitor`, `pain`, `next_step`) where known facts display a `✓`.
 - **Can It Convert?**: Live GBDT conversion probability, Tier pill (`A` / `B` / `C`), top 3 drivers, and session score movement (`▲` / `▼`) as new answers arrive.
 - **Best Time to Call**: 2–3 recommended IST call windows with concise rationales.
-- **Industry Proof (Meera)**: 1–3 peer customers in the same industry using Meera with concrete stage/value/signal benefits to cite on the call.
+- **Industry Proof (Mera.work)**: 1–3 peer customers in the same industry using Mera.work with concrete stage/value/signal benefits to cite on the call.
 - **Talking Points & Private Notes**: Collapsible brief with an opening line, 3–5 talking points, and an internal summary marked **Private — only visible to you**.
 - **Coach Chat**: Multi-turn chat thread (coach left, rep right) with Enter-to-send and typing indicator.
 - **Schedule Meeting & Save Notes**: Inline `datetime-local` scheduler (writes to `events` and `activities`) and **Save private note** button (writes to `notes` without creating a deal plan).

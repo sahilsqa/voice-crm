@@ -199,7 +199,7 @@ def plan_prep(plan_id: str) -> dict[str, Any]:
 
     cust = (payload.get("customer") or {}).get("match") or (payload.get("customer") or {}).get("extracted") or {}
     deal = payload.get("deal") or {}
-    prompt = f"""Prepare a concise B2B field-sales call prep brief for a new prospect conversation.
+    prompt = f"""Prepare a concise B2B call prep brief for selling Mera.work (employee monitoring: attendance, timesheets, activity tracking) to a new prospect.
 
 CUSTOMER: {cust.get('name') or 'Prospect'}
 COMPANY: {cust.get('company') or 'Prospect Account'}

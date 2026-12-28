@@ -1,4 +1,4 @@
-"""Conversational sales coach engine for GroundVoice (Meera / meera.work)."""
+"""Conversational sales coach engine for GroundVoice (Mera.work / mera.work)."""
 
 from __future__ import annotations
 
@@ -215,7 +215,7 @@ def get_proof_points(
     exclude_customer_id: int | None = None,
     limit: int = 3,
 ) -> list[dict[str, Any]]:
-    """Find 1-3 peer customers using Meera (preferring same industry, won/advanced stages)."""
+    """Find 1-3 peer customers using Mera.work (preferring same industry, won/advanced stages)."""
     norm_ind = (industry or "").strip().lower().replace(" ", "_")
 
     with get_conn() as conn:
@@ -297,10 +297,10 @@ def get_proof_points(
 
         parts: list[str] = []
         if stage == "won" or item.get("won") == 1:
-            parts.append("closed on Meera")
+            parts.append("closed on Mera.work")
             parts.append(f"went live in {touches} {'touch' if touches == 1 else 'touches'}")
         else:
-            parts.append(f"in {stage} on Meera")
+            parts.append(f"in {stage} on Mera.work")
             parts.append(f"advanced in {touches} {'touch' if touches == 1 else 'touches'}")
         if amount > 0:
             parts.append(f"annual plan at INR {amount:,}")
@@ -347,25 +347,25 @@ def _pick_next_question(
     if not slots.get("budget") and not slots.get("amount"):
         return (
             "budget",
-            f"What annual budget range in INR has {company} set aside for their {industry} field team?",
+            f"What annual budget range in INR has {company} set aside for their {industry} workforce monitoring / attendance tools?",
         )
 
     if not slots.get("timeline"):
         return (
             "timeline",
-            f"When does {cust_name} need Meera live at {company} (target month or go-live date)?",
+            f"When does {cust_name} need Mera.work live at {company} (target month or go-live date)?",
         )
 
     if not slots.get("competitor"):
         return (
             "competitor",
-            f"Is {company} evaluating any competitor alongside Meera, or moving off WhatsApp/spreadsheets?",
+            f"Is {company} evaluating any competitor alongside Mera.work, or moving off WhatsApp/spreadsheets?",
         )
 
     if not slots.get("pain"):
         return (
             "pain",
-            f"What is the single biggest field-sales bottleneck {company} wants Meera to fix first?",
+            f"What is the single biggest operations bottleneck {company} wants Mera.work to fix first?",
         )
 
     if not slots.get("next_step"):
@@ -457,7 +457,7 @@ def _build_coach_prompt(
         f"- {m['role']}: {m['content']}" for m in recent_messages[-6:]
     ) or "None yet"
 
-    return f"""You are GroundVoice, a conversational B2B sales coach for Indian field reps selling Meera (meera.work).
+    return f"""You are GroundVoice, a conversational B2B sales coach for Indian sales reps selling Mera.work (mera.work), an employee monitoring solution (attendance tracking, screen/activity monitoring, timesheets, and workforce productivity reporting for teams).
 
 CUSTOMER: {cust_name}
 COMPANY: {company}
@@ -483,7 +483,7 @@ Rules:
 2. Extract any new deal facts from REP_MESSAGE into `slot_updates` (allowed keys: decision_maker, budget, timeline, competitor, pain, next_step, industry, amount, stage).
 3. Write `reply` in 2-4 crisp conversational sentences tailored to Indian B2B sales in INR. Ask at most ONE question (focus on the highest-priority missing slot: SUGGESTED_NEXT_QUESTION).
 4. Set `next_question` to the single highest-priority unanswered question (or null if all slots are filled). Never ask about a slot already filled in CURRENT_SLOTS_JSON.
-5. Reference industry proof points by company name ("clients like X in your industry use Meera...").
+5. Reference industry proof points by company name ("clients like X in your industry use Mera.work...").
 6. Provide 3-5 actionable `talking_points`, a 3-5 sentence internal `private_notes` summary (only visible in-app), and a natural `opening_line`.
 """
 

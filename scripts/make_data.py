@@ -36,10 +36,10 @@ def _build_customers() -> list[dict[str, Any]]:
             "source": "field_visit",
             "founded": 2016,
             "tech": ["Tally Prime", "WhatsApp Business", "IndiaMART"],
-            "signals": ["Expanding NCR dealer network", "Hiring 2 field executives"],
+            "signals": ["Expanding NCR warehouse team", "Hiring 2 store supervisors"],
             "description": "Wholesale electrical and hardware distributor serving 180+ retailers across Delhi NCR.",
             "initial_deal": {
-                "title": "Annual Field Sales Plan",
+                "title": "Attendance & Timesheet Plan",
                 "stage": "qualified",
                 "amount": 15000,
                 "competitor": None,
@@ -47,18 +47,18 @@ def _build_customers() -> list[dict[str, Any]]:
                 "reply_latency_hours": 4.5,
                 "decision_maker": 1,
                 "next_step": "Share commercial proposal",
-                "last_note": "Rakesh confirmed need for mobile visit logging for 8 field reps.",
+                "last_note": "Rakesh confirmed need for attendance and leave tracking for 8 warehouse staff.",
             },
             "initial_notes": [
                 {
                     "rep": "Priya",
-                    "body": "Visited Okhla godown and met Rakesh Sharma. Team currently tracks dealer orders on WhatsApp groups.",
-                    "transcript": "Met Rakesh at Okhla office, they track everything on WhatsApp right now.",
+                    "body": "Visited Okhla godown and met Rakesh Sharma. Attendance is still on a paper register; 8 warehouse staff, no leave tracking.",
+                    "transcript": "Met Rakesh at Okhla office, they mark attendance on paper and have no leave records.",
                 },
                 {
                     "rep": "Priya",
-                    "body": "Completed short mobile demo with Rakesh. He liked voice capture in Hindi-English mix.",
-                    "transcript": "Did a quick 15 minute phone demo for Rakesh, he liked the voice notes feature.",
+                    "body": "Completed short mobile demo with Rakesh. He liked automatic attendance with shift times and monthly reports.",
+                    "transcript": "Did a quick 15 minute demo for Rakesh, he liked the automatic attendance and monthly reports.",
                 },
             ],
         },
@@ -141,10 +141,10 @@ def _build_customers() -> list[dict[str, Any]]:
             "source": "inbound",
             "founded": 2005,
             "tech": ["SAP Business One", "Microsoft 365"],
-            "signals": ["Evaluating ERP-linked field reporting"],
+            "signals": ["Evaluating payroll-linked attendance reporting"],
             "description": "Precision pump and motor component manufacturer supplying OEMs across Tamil Nadu and Kerala.",
             "initial_deal": {
-                "title": "Enterprise Field Rep Rollout",
+                "title": "Enterprise Workforce Monitoring Rollout",
                 "stage": "negotiation",
                 "amount": 85000,
                 "competitor": "Zoho CRM",
@@ -175,7 +175,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Added cold-chain corridor Pune-Mumbai"],
             "description": "B2B regional freight and cold-chain logistics operator serving pharma and food brands.",
             "initial_deal": {
-                "title": "Key Account Field Copilot",
+                "title": "Dispatch Team Attendance Suite",
                 "stage": "proposal",
                 "amount": 42000,
                 "competitor": None,
@@ -237,7 +237,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Hiring 5 hospital territory reps"],
             "description": "Diagnostic equipment and clinic consumables distributor covering North India hospitals.",
             "initial_deal": {
-                "title": "Territory Rep Voice Suite",
+                "title": "Clinic Staff Tracking Suite",
                 "stage": "negotiation",
                 "amount": 54000,
                 "competitor": "Freshsales",
@@ -268,7 +268,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Expanding HoReCa distribution"],
             "description": "Processor and B2B supplier of bulk spices, oleoresins, and private-label seasonings.",
             "initial_deal": {
-                "title": "Odoo Voice Connector",
+                "title": "Shift Attendance & Productivity Suite",
                 "stage": "contacted",
                 "amount": 65000,
                 "competitor": "LeadSquared",
@@ -299,7 +299,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Adding structural pipe depot in Howrah"],
             "description": "B2B steel pipes and structural stockist supplying fabrication contractors in East India.",
             "initial_deal": {
-                "title": "Dealer Visit Tracker",
+                "title": "Warehouse Timesheet & Activity Tracker",
                 "stage": "proposal",
                 "amount": 22000,
                 "competitor": None,
@@ -307,7 +307,7 @@ def _build_customers() -> list[dict[str, Any]]:
                 "reply_latency_hours": 5.0,
                 "decision_maker": 1,
                 "next_step": "Walk partner through mobile UI",
-                "last_note": "Very keen on zero-typing visit notes.",
+                "last_note": "Very keen on automatic attendance and shift reports.",
             },
         },
         {
@@ -330,7 +330,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Scaling SMB ERP implementation practice"],
             "description": "Managed cloud and Odoo implementation partner serving mid-market manufacturers.",
             "initial_deal": {
-                "title": "Partner Sales Team License",
+                "title": "Remote Team Monitoring License",
                 "stage": "qualified",
                 "amount": 36000,
                 "competitor": None,
@@ -338,7 +338,7 @@ def _build_customers() -> list[dict[str, Any]]:
                 "reply_latency_hours": 4.0,
                 "decision_maker": 1,
                 "next_step": "Technical webhook review",
-                "last_note": "Evaluating for 10 outbound account executives.",
+                "last_note": "Evaluating for 10 remote delivery and support staff.",
             },
         },
         {
@@ -361,7 +361,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Seasonal kharif dealer push"],
             "description": "Multi-district agri-input and drip irrigation retail chain across Madhya Pradesh.",
             "initial_deal": {
-                "title": "Field Agronomy Rep App",
+                "title": "Field Staff Attendance & GPS Tracker",
                 "stage": "new",
                 "amount": 115000,
                 "competitor": "LeadSquared",
@@ -392,7 +392,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Signed 4 quick-commerce dark store contracts"],
             "description": "Temperature-controlled urban distribution fleet serving Mumbai and Navi Mumbai.",
             "initial_deal": {
-                "title": "Fleet Sales Annual Plan",
+                "title": "Driver Shift & Timesheet Plan",
                 "stage": "negotiation",
                 "amount": 32000,
                 "competitor": None,
@@ -423,7 +423,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Launching B2B wholesale catalogue"],
             "description": "Wholesale synthetic and ethnic fabric supplier serving boutique retailers nationwide.",
             "initial_deal": {
-                "title": "Wholesale Buyer CRM",
+                "title": "Retail Counter Staff Attendance Plan",
                 "stage": "contacted",
                 "amount": 19500,
                 "competitor": "Interakt",
@@ -454,7 +454,7 @@ def _build_customers() -> list[dict[str, Any]]:
             "signals": ["Long procurement cycle"],
             "description": "Industrial crane and material-handling equipment manufacturer in Ambattur.",
             "initial_deal": {
-                "title": "National Service Sales Suite",
+                "title": "National Service Team Monitoring Suite",
                 "stage": "new",
                 "amount": 165000,
                 "competitor": "Salesforce",
