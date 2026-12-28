@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app import enrich as enrich_mod
@@ -455,3 +455,888 @@ def get_stats() -> dict[str, Any]:
         "deals_touched": deals_cnt,
         "minutes_saved": round(notes_cnt * 4.0, 1),
     }
+
+
+_IST_OFFSET = timedelta(hours=5, minutes=30)
+
+
+def _now_ist_naive() -> datetime:
+    return (datetime.now(timezone.utc).replace(tzinfo=None) + _IST_OFFSET).replace(microsecond=0)
+
+
+def _parse_local_dt(raw: str | None) -> datetime | None:
+    if not raw or not str(raw).strip():
+        return None
+    text = str(raw).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is not None:
+            dt = (dt.astimezone().replace(tzinfo=None))
+        return dt
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text[: len(fmt)], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_due_date(raw: str | None) -> datetime | None:
+    if not raw or not str(raw).strip():
+        return None
+    dt = _parse_local_dt(raw)
+    if dt is not None:
+        return dt
+    return None
+
+
+def create_prospect(
+    *,
+    name: str,
+    company: str,
+    email: str | None = None,
+    phone: str | None = None,
+    city: str | None = None,
+    industry: str | None = None,
+    title: str | None = None,
+    deal_title: str | None = None,
+    stage: str = "contacted",
+    amount: int = 15000,
+    notes: str | None = None,
+    rep: str = "Priya",
+) -> dict[str, Any]:
+    """Create a new CRM prospect (customer + initial open deal + optional note)."""
+    clean_name = (name or "").strip()
+    clean_company = (company or "").strip()
+    if not clean_name or not clean_company:
+        raise ValueError("Prospect name and company are required.")
+
+    target_stage = (stage or "contacted").strip().lower()
+    if target_stage not in STAGES:
+        target_stage = "contacted"
+
+    ts = now_iso()
+    clean_rep = (rep or "Priya").strip() or "Priya"
+    clean_notes = (notes or "").strip() or None
+    deal_name = (deal_title or "").strip() or f"{clean_company} — Mera.work Plan"
+    deal_amount = max(0, int(amount or 0))
+    won_val = 1 if target_stage == "won" else (0 if target_stage == "lost" else None)
+    closed_at = ts if won_val is not None else None
+
+    with get_conn() as conn:
+        cur_c = conn.execute(
+            """
+            INSERT INTO customers (
+                name, company, domain, email, phone, city,
+                industry, employees, revenue_inr, seniority, title,
+                owner_rep, source, created_at
+            ) VALUES (?, ?, NULL, ?, ?, ?, ?, 30, NULL, 'owner', ?, ?, 'manual_prospect', ?)
+            """,
+            (
+                clean_name,
+                clean_company,
+                (email or "").strip() or None,
+                (phone or "").strip() or None,
+                (city or "").strip() or None,
+                (industry or "trading").strip().lower() or "trading",
+                (title or "Founder / Manager").strip() or "Founder / Manager",
+                clean_rep,
+                ts,
+            ),
+        )
+        customer_id = int(cur_c.lastrowid)
+
+        cur_d = conn.execute(
+            """
+            INSERT INTO deals (
+                customer_id, title, stage, amount, currency,
+                competitor, source, touches, reply_latency_hours,
+                decision_maker, won, closed_at, created_at,
+                next_step, last_note
+            ) VALUES (?, ?, ?, ?, 'INR', NULL, 'manual_prospect', 1, 10.0, 1, ?, ?, ?, ?, ?)
+            """,
+            (
+                customer_id,
+                deal_name,
+                target_stage,
+                deal_amount,
+                won_val,
+                closed_at,
+                ts,
+                "Schedule discovery call",
+                clean_notes or f"New prospect added by {clean_rep}.",
+            ),
+        )
+        deal_id = int(cur_d.lastrowid)
+
+        note_id = None
+        if clean_notes:
+            cur_n = conn.execute(
+                """
+                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (customer_id, deal_id, clean_rep, clean_notes, "", ts),
+            )
+            note_id = int(cur_n.lastrowid)
+
+        # Create an initial follow-up activity due tomorrow so it shows up in tasks/notifications
+        due_str = (_now_ist_naive() + timedelta(days=1)).strftime("%Y-%m-%d")
+        conn.execute(
+            """
+            INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
+            VALUES (?, ?, ?, ?, 'open', ?)
+            """,
+            (deal_id, customer_id, f"First outreach to {clean_name} ({clean_company})", due_str, ts),
+        )
+
+        pred = predict.score(deal_id, persist=True, conn=conn)
+        customer = row_to_dict(
+            conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        )
+        deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (deal_id,)).fetchone())
+
+    return {
+        "ok": True,
+        "customer": customer,
+        "deal": deal,
+        "note_id": note_id,
+        "prediction": pred,
+    }
+
+
+def create_meeting(
+    *,
+    title: str,
+    start: str,
+    customer_id: int | None = None,
+    deal_id: int | None = None,
+    customer_name: str | None = None,
+    company: str | None = None,
+    attendees: str | None = None,
+    notes: str | None = None,
+    rep: str = "Priya",
+) -> dict[str, Any]:
+    """Log or schedule a meeting directly into the CRM events table (and link customer/deal)."""
+    clean_title = (title or "").strip()
+    clean_start = (start or "").strip()
+    if not clean_title:
+        raise ValueError("Meeting title is required.")
+    if not clean_start:
+        raise ValueError("Meeting date and time is required.")
+
+    ts = now_iso()
+    clean_rep = (rep or "Priya").strip() or "Priya"
+    clean_notes = (notes or "").strip() or None
+    end_at = _add_30_minutes(clean_start)
+
+    with get_conn() as conn:
+        resolved_cid = customer_id
+        resolved_did = deal_id
+        cust_row: dict[str, Any] | None = None
+
+        if resolved_did is not None:
+            deal_row = row_to_dict(
+                conn.execute("SELECT * FROM deals WHERE id = ?", (int(resolved_did),)).fetchone()
+            )
+            if not deal_row:
+                raise LookupError(f"Deal {resolved_did} not found")
+            if resolved_cid is None:
+                resolved_cid = int(deal_row["customer_id"])
+
+        if resolved_cid is not None:
+            cust_row = row_to_dict(
+                conn.execute("SELECT * FROM customers WHERE id = ?", (int(resolved_cid),)).fetchone()
+            )
+            if not cust_row:
+                raise LookupError(f"Customer {resolved_cid} not found")
+        else:
+            c_name = (customer_name or "").strip()
+            c_comp = (company or "").strip()
+            if not c_name and not c_comp:
+                raise ValueError("Select an existing customer or enter a new prospect name/company.")
+            c_name = c_name or c_comp
+            c_comp = c_comp or f"{c_name} Account"
+            cur_c = conn.execute(
+                """
+                INSERT INTO customers (
+                    name, company, domain, email, phone, city,
+                    industry, employees, revenue_inr, seniority, title,
+                    owner_rep, source, created_at
+                ) VALUES (?, ?, NULL, NULL, NULL, NULL, 'trading', 25, NULL, 'owner', 'Contact', ?, 'manual_meeting', ?)
+                """,
+                (c_name, c_comp, clean_rep, ts),
+            )
+            resolved_cid = int(cur_c.lastrowid)
+            cust_row = row_to_dict(
+                conn.execute("SELECT * FROM customers WHERE id = ?", (resolved_cid,)).fetchone()
+            )
+
+        if resolved_did is None:
+            existing_deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                    (resolved_cid,),
+                ).fetchone()
+            )
+            if existing_deal:
+                resolved_did = int(existing_deal["id"])
+            else:
+                comp_label = (cust_row or {}).get("company") or (cust_row or {}).get("name") or "Account"
+                cur_d = conn.execute(
+                    """
+                    INSERT INTO deals (
+                        customer_id, title, stage, amount, currency,
+                        competitor, source, touches, reply_latency_hours,
+                        decision_maker, won, closed_at, created_at,
+                        next_step, last_note
+                    ) VALUES (?, ?, 'qualified', 15000, 'INR', NULL, 'manual_meeting', 1, 8.0, 1, NULL, NULL, ?, ?, ?)
+                    """,
+                    (resolved_cid, f"{comp_label} Plan", ts, clean_title, clean_notes or clean_title),
+                )
+                resolved_did = int(cur_d.lastrowid)
+                predict.score(resolved_did, persist=True, conn=conn)
+
+        attendees_str = (attendees or "").strip()
+        if not attendees_str and cust_row:
+            attendees_str = f"{cust_row['name']}, {clean_rep}"
+
+        cur_ev = conn.execute(
+            """
+            INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (resolved_did, clean_title, clean_start, end_at, attendees_str, ts),
+        )
+        event_id = int(cur_ev.lastrowid)
+
+        # Bump touches and next_step on the deal
+        conn.execute(
+            "UPDATE deals SET touches = COALESCE(touches, 0) + 1, next_step = ? WHERE id = ?",
+            (clean_title, resolved_did),
+        )
+
+        note_id = None
+        if clean_notes:
+            cur_n = conn.execute(
+                """
+                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (resolved_cid, resolved_did, clean_rep, clean_notes, "", ts),
+            )
+            note_id = int(cur_n.lastrowid)
+            conn.execute("UPDATE deals SET last_note = ? WHERE id = ?", (clean_notes, resolved_did))
+
+        event_row = row_to_dict(conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone())
+
+    return {
+        "ok": True,
+        "event": event_row,
+        "customer_id": resolved_cid,
+        "deal_id": resolved_did,
+        "note_id": note_id,
+    }
+
+
+def update_activity_status(activity_id: int, status: str) -> dict[str, Any]:
+    clean_status = (status or "").strip().lower()
+    if clean_status not in ("open", "done"):
+        raise ValueError("Status must be 'open' or 'done'.")
+    with get_conn() as conn:
+        row = row_to_dict(
+            conn.execute("SELECT * FROM activities WHERE id = ?", (int(activity_id),)).fetchone()
+        )
+        if not row:
+            raise LookupError(f"Activity {activity_id} not found")
+        conn.execute(
+            "UPDATE activities SET status = ? WHERE id = ?",
+            (clean_status, int(activity_id)),
+        )
+        updated = row_to_dict(
+            conn.execute("SELECT * FROM activities WHERE id = ?", (int(activity_id),)).fetchone()
+        )
+    return {"ok": True, "activity": updated}
+
+
+def _enrich_events(conn: Any, now_dt: datetime) -> list[dict[str, Any]]:
+    rows = rows_to_dicts(
+        conn.execute(
+            """
+            SELECT e.*, d.customer_id, d.title AS deal_title, d.stage AS deal_stage,
+                   d.amount AS deal_amount, c.name AS customer_name, c.company AS company,
+                   c.industry AS industry, c.city AS city
+            FROM events e
+            LEFT JOIN deals d ON d.id = e.deal_id
+            LEFT JOIN customers c ON c.id = d.customer_id
+            ORDER BY e.start_at ASC
+            """
+        ).fetchall()
+    )
+
+    # Check latest note timestamp per deal to know if a past meeting was already logged
+    note_rows = conn.execute(
+        "SELECT deal_id, MAX(created_at) AS latest_note FROM notes WHERE deal_id IS NOT NULL GROUP BY deal_id"
+    ).fetchall()
+    latest_note_by_deal: dict[int, datetime | None] = {
+        int(r["deal_id"]): _parse_local_dt(r["latest_note"]) for r in note_rows if r["deal_id"] is not None
+    }
+
+    week_min = (now_dt - timedelta(days=3)).replace(hour=0, minute=0, second=0, microsecond=0)
+    week_max = (now_dt + timedelta(days=5)).replace(hour=23, minute=59, second=59, microsecond=0)
+
+    out: list[dict[str, Any]] = []
+    for ev in rows:
+        start_dt = _parse_local_dt(ev.get("start_at"))
+        this_week = bool(start_dt and week_min <= start_dt <= week_max)
+        deal_id = ev.get("deal_id")
+        latest_note = latest_note_by_deal.get(int(deal_id)) if deal_id is not None else None
+        logged_after = bool(start_dt and latest_note and latest_note >= start_dt)
+
+        if start_dt is None:
+            status = "upcoming"
+            status_label = "Upcoming"
+        elif start_dt < now_dt:
+            hours_ago = (now_dt - start_dt).total_seconds() / 3600.0
+            if hours_ago <= 30.0 and not logged_after:
+                status = "overdue"
+                status_label = "Due · Log notes"
+            else:
+                status = "completed"
+                status_label = "Completed"
+        else:
+            if start_dt.date() == now_dt.date():
+                status = "due_today"
+                status_label = "Today"
+            else:
+                status = "upcoming"
+                status_label = "Upcoming"
+
+        out.append(
+            {
+                **ev,
+                "status": status,
+                "status_label": status_label,
+                "this_week": this_week,
+                "logged_after": logged_after,
+            }
+        )
+
+    # Sort order: overdue -> due_today -> upcoming -> completed
+    rank = {"overdue": 0, "due_today": 1, "upcoming": 2, "completed": 3}
+    out.sort(key=lambda m: (rank.get(m["status"], 9), m.get("start_at") or ""))
+    return out
+
+
+def get_dashboard(rep: str | None = None) -> dict[str, Any]:
+    """Return salesperson homepage KPIs, weekly meetings, actionable notifications, and recent captures."""
+    now_dt = _now_ist_naive()
+    today_date = now_dt.date()
+
+    with get_conn() as conn:
+        all_meetings = _enrich_events(conn, now_dt)
+        week_meetings = [m for m in all_meetings if m["this_week"]]
+
+        open_deals_rows = rows_to_dicts(
+            conn.execute("SELECT * FROM deals WHERE won IS NULL ORDER BY id ASC").fetchall()
+        )
+        customers_map = {
+            int(c["id"]): c
+            for c in rows_to_dicts(conn.execute("SELECT * FROM customers").fetchall())
+        }
+
+        open_deals_enriched: list[dict[str, Any]] = []
+        open_pipeline_inr = 0
+        hot_deals_count = 0
+        for d in open_deals_rows:
+            pred = _latest_prediction_for_deal(conn, int(d["id"]))
+            amt = int(d.get("amount") or 0)
+            open_pipeline_inr += amt
+            if pred["tier"] == "A":
+                hot_deals_count += 1
+            cust = customers_map.get(int(d["customer_id"])) if d.get("customer_id") else None
+            open_deals_enriched.append(
+                {
+                    **d,
+                    "customer": cust,
+                    "probability": pred["probability"],
+                    "tier": pred["tier"],
+                }
+            )
+        open_deals_enriched.sort(key=lambda x: x["probability"], reverse=True)
+
+        activities_rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT a.*, c.name AS customer_name, c.company AS company,
+                       d.title AS deal_title, d.stage AS deal_stage, d.amount AS deal_amount
+                FROM activities a
+                LEFT JOIN customers c ON c.id = a.customer_id
+                LEFT JOIN deals d ON d.id = a.deal_id
+                ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
+                         COALESCE(a.due_date, '9999-12-31') ASC,
+                         a.id DESC
+                """
+            ).fetchall()
+        )
+        open_activities = [a for a in activities_rows if a.get("status") != "done"]
+
+        overdue_tasks = 0
+        due_today_tasks = 0
+        for act in open_activities:
+            due_dt = _parse_due_date(act.get("due_date"))
+            if due_dt:
+                if due_dt.date() < today_date:
+                    act["urgency"] = "overdue"
+                    overdue_tasks += 1
+                elif due_dt.date() == today_date:
+                    act["urgency"] = "today"
+                    due_today_tasks += 1
+                else:
+                    act["urgency"] = "upcoming"
+            else:
+                act["urgency"] = "upcoming"
+
+        notes_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM notes").fetchone()["c"])
+        plans_confirmed_cnt = int(
+            conn.execute("SELECT COUNT(*) AS c FROM plans WHERE status = 'confirmed'").fetchone()["c"]
+        )
+        coach_sessions_cnt = int(
+            conn.execute("SELECT COUNT(*) AS c FROM coach_sessions").fetchone()["c"]
+        )
+        customers_cnt = len(customers_map)
+
+        # Build prioritized actionable notifications telling the rep exactly what to do
+        notifications: list[dict[str, Any]] = []
+
+        # 1. Past meetings needing post-call voice log
+        for m in week_meetings:
+            if m["status"] == "overdue":
+                who = m.get("customer_name") or m.get("company") or m["title"]
+                comp = m.get("company") or ""
+                notifications.append(
+                    {
+                        "id": f"notif_log_ev_{m['id']}",
+                        "priority": "high",
+                        "kind": "log_meeting",
+                        "badge": "Action required",
+                        "title": f"Log call notes for {who}" + (f" ({comp})" if comp and comp != who else ""),
+                        "detail": f"\"{m['title']}\" wrapped up — dictate a 30s update so stage, next task, and CRM notes stay current.",
+                        "cta_label": "Log call",
+                        "action": {
+                            "type": "log",
+                            "customer_id": m.get("customer_id"),
+                            "deal_id": m.get("deal_id"),
+                            "prefill": f"Just finished {m['title']} with {who}"
+                            + (f" at {comp}" if comp else "")
+                            + ". ",
+                        },
+                    }
+                )
+
+        # 2. Meetings due today -> prep with Coach
+        for m in week_meetings:
+            if m["status"] == "due_today":
+                who = m.get("customer_name") or m.get("company") or m["title"]
+                comp = m.get("company") or ""
+                start_dt = _parse_local_dt(m.get("start_at"))
+                time_str = start_dt.strftime("%H:%M") if start_dt else "today"
+                notifications.append(
+                    {
+                        "id": f"notif_prep_ev_{m['id']}",
+                        "priority": "high",
+                        "kind": "prep_meeting",
+                        "badge": f"Today · {time_str}",
+                        "title": f"Prep before meeting {who}" + (f" ({comp})" if comp and comp != who else ""),
+                        "detail": f"Review deal gaps, Mera.work peer proof, and objection counters for \"{m['title']}\".",
+                        "cta_label": "Prep with Coach",
+                        "action": {
+                            "type": "coach",
+                            "customer_id": m.get("customer_id"),
+                            "deal_id": m.get("deal_id"),
+                        },
+                    }
+                )
+
+        # 3. Overdue & due-today CRM tasks
+        for act in open_activities:
+            if act.get("urgency") in ("overdue", "today"):
+                is_overdue = act["urgency"] == "overdue"
+                comp = act.get("company") or act.get("customer_name") or "CRM Account"
+                notifications.append(
+                    {
+                        "id": f"notif_act_{act['id']}",
+                        "priority": "high" if is_overdue else "medium",
+                        "kind": "task_overdue" if is_overdue else "task_due",
+                        "badge": f"Overdue · {act['due_date']}" if is_overdue else "Due today",
+                        "title": act["title"],
+                        "detail": f"{comp}"
+                        + (f" · {act['deal_stage'].title()} stage" if act.get("deal_stage") else "")
+                        + (f" · INR {int(act['deal_amount']):,}" if act.get("deal_amount") else ""),
+                        "cta_label": "Mark done",
+                        "secondary_label": "View deal" if act.get("deal_id") else None,
+                        "action": {
+                            "type": "complete_task",
+                            "activity_id": act["id"],
+                            "deal_id": act.get("deal_id"),
+                            "customer_id": act.get("customer_id"),
+                        },
+                    }
+                )
+
+        # 4. Top upcoming meeting prep if we have fewer than 4 notifications
+        for m in week_meetings:
+            if len(notifications) >= 6:
+                break
+            if m["status"] == "upcoming":
+                who = m.get("customer_name") or m.get("company") or m["title"]
+                comp = m.get("company") or ""
+                start_dt = _parse_local_dt(m.get("start_at"))
+                day_str = start_dt.strftime("%a %d %b, %H:%M") if start_dt else (m.get("start_at") or "")
+                notifications.append(
+                    {
+                        "id": f"notif_up_ev_{m['id']}",
+                        "priority": "medium",
+                        "kind": "prep_meeting",
+                        "badge": f"Upcoming · {day_str}",
+                        "title": f"Prepare for {who}" + (f" ({comp})" if comp and comp != who else ""),
+                        "detail": f"Upcoming meeting: \"{m['title']}\". Run a quick Coach check to fill discovery gaps.",
+                        "cta_label": "Prep call",
+                        "action": {
+                            "type": "coach",
+                            "customer_id": m.get("customer_id"),
+                            "deal_id": m.get("deal_id"),
+                        },
+                    }
+                )
+
+        # 5. Hot deal follow-up nudge if notifications still light
+        if len(notifications) < 5 and open_deals_enriched:
+            top_hot = open_deals_enriched[0]
+            cust = top_hot.get("customer") or {}
+            pct = int(round(top_hot["probability"] * 100))
+            notifications.append(
+                {
+                    "id": f"notif_hot_deal_{top_hot['id']}",
+                    "priority": "low",
+                    "kind": "deal_hot",
+                    "badge": f"Hot deal · {pct}%",
+                    "title": f"Follow up on {cust.get('company') or top_hot['title']}",
+                    "detail": top_hot.get("next_step")
+                    or f"High conversion odds ({pct}%) in {top_hot['stage']} stage — lock next commitment.",
+                    "cta_label": "Open deal",
+                    "action": {
+                        "type": "deal",
+                        "deal_id": top_hot["id"],
+                        "customer_id": top_hot.get("customer_id"),
+                    },
+                }
+            )
+
+        # Recent captures pulse (latest 4 voice plans / notes)
+        recent_captures = _build_voice_captures(conn)[:4]
+
+    meetings_overdue = sum(1 for m in week_meetings if m["status"] == "overdue")
+    meetings_due_today = sum(1 for m in week_meetings if m["status"] == "due_today")
+    meetings_upcoming = sum(1 for m in week_meetings if m["status"] == "upcoming")
+    meetings_completed = sum(1 for m in week_meetings if m["status"] == "completed")
+
+    return {
+        "rep": rep or "Priya",
+        "now_ist": now_dt.isoformat(timespec="minutes"),
+        "kpis": {
+            "meetings_this_week": len(week_meetings),
+            "meetings_due": meetings_overdue + meetings_due_today,
+            "meetings_overdue": meetings_overdue,
+            "meetings_due_today": meetings_due_today,
+            "meetings_upcoming": meetings_upcoming,
+            "meetings_completed": meetings_completed,
+            "open_pipeline_inr": open_pipeline_inr,
+            "active_deals": len(open_deals_enriched),
+            "hot_deals": hot_deals_count,
+            "open_tasks": len(open_activities),
+            "overdue_tasks": overdue_tasks,
+            "due_today_tasks": due_today_tasks,
+            "total_customers": customers_cnt,
+            "voice_captures": plans_confirmed_cnt + coach_sessions_cnt,
+            "notes_created": notes_cnt,
+            "minutes_saved": round(notes_cnt * 4.0, 1),
+        },
+        "meetings": week_meetings,
+        "all_meetings_count": len(all_meetings),
+        "notifications": notifications[:7],
+        "hot_deals": open_deals_enriched[:3],
+        "recent_captures": recent_captures,
+    }
+
+
+def _build_voice_captures(conn: Any) -> list[dict[str, Any]]:
+    """Collect unified voice-agent and coach interactions showing exact CRM fields captured."""
+    captures: list[dict[str, Any]] = []
+    customers_map = {
+        int(c["id"]): c
+        for c in rows_to_dicts(conn.execute("SELECT * FROM customers").fetchall())
+    }
+
+    # 1. Plans (voice / note capture -> CRM sync)
+    plan_rows = rows_to_dicts(
+        conn.execute("SELECT * FROM plans ORDER BY created_at DESC LIMIT 40").fetchall()
+    )
+    for pr in plan_rows:
+        try:
+            payload = json.loads(pr.get("payload") or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+        receipt = payload.get("receipt") or {}
+        cust_block = payload.get("customer") or {}
+        match_obj = cust_block.get("match") or {}
+        extracted_cust = cust_block.get("extracted") or {}
+        deal_obj = payload.get("deal") or {}
+        signals = payload.get("signals") or {}
+        tasks = payload.get("tasks") or []
+        meeting = payload.get("meeting")
+
+        cid = receipt.get("customer_id") or match_obj.get("customer_id")
+        cust = customers_map.get(int(cid)) if cid else None
+        cname = (cust or {}).get("name") or match_obj.get("name") or extracted_cust.get("name") or "New Prospect"
+        comp = (cust or {}).get("company") or match_obj.get("company") or extracted_cust.get("company") or ""
+
+        captured_fields: list[dict[str, str]] = []
+        if cname or comp:
+            captured_fields.append({"field": "Account", "value": f"{cname} · {comp}" if comp else cname})
+        if deal_obj.get("stage"):
+            stage_val = deal_obj["stage"]
+            if receipt.get("stage_before") and receipt["stage_before"] != receipt.get("stage_after"):
+                stage_val = f"{receipt['stage_before']} → {receipt['stage_after']}"
+            captured_fields.append({"field": "Deal stage", "value": stage_val})
+        if deal_obj.get("amount"):
+            captured_fields.append({"field": "Value", "value": f"INR {int(deal_obj['amount']):,}"})
+        if deal_obj.get("competitor"):
+            captured_fields.append({"field": "Competitor", "value": str(deal_obj["competitor"])})
+        if signals.get("decision_maker"):
+            captured_fields.append({"field": "Decision maker", "value": "Confirmed"})
+        if signals.get("timeline"):
+            captured_fields.append({"field": "Timeline", "value": str(signals["timeline"])})
+        if tasks:
+            t_str = "; ".join(
+                f"{t.get('title')}" + (f" (due {t['due']})" if t.get("due") else "")
+                for t in tasks
+                if t.get("title")
+            )
+            if t_str:
+                captured_fields.append({"field": "Tasks created", "value": t_str})
+        if meeting and meeting.get("title"):
+            m_str = meeting["title"] + (f" ({meeting['start']})" if meeting.get("start") else "")
+            captured_fields.append({"field": "Meeting booked", "value": m_str})
+
+        captures.append(
+            {
+                "id": pr["id"],
+                "channel": "Voice / Log Agent",
+                "status": pr.get("status") or "pending",
+                "rep": pr.get("rep") or "Priya",
+                "engine": payload.get("engine") or "local",
+                "timestamp": pr.get("confirmed_at") or pr.get("created_at"),
+                "customer_id": cid,
+                "customer_name": cname,
+                "company": comp,
+                "deal_id": receipt.get("deal_id") or payload.get("deal_id"),
+                "transcript": pr.get("transcript") or "",
+                "summary_note": payload.get("note") or "",
+                "captured_fields": captured_fields,
+                "written_items": receipt.get("written") or [],
+            }
+        )
+
+    # 2. Coach sessions (Voice / Chat Sales Coach discovery slots + booked meetings)
+    session_rows = rows_to_dicts(
+        conn.execute("SELECT * FROM coach_sessions ORDER BY updated_at DESC LIMIT 30").fetchall()
+    )
+    for sr in session_rows:
+        try:
+            slots = json.loads(sr.get("slots") or "{}")
+        except json.JSONDecodeError:
+            slots = {}
+        try:
+            scheduled = json.loads(sr.get("scheduled") or "null")
+        except json.JSONDecodeError:
+            scheduled = None
+
+        rep_msgs = rows_to_dicts(
+            conn.execute(
+                "SELECT content FROM coach_messages WHERE session_id = ? AND role = 'rep' ORDER BY id ASC",
+                (sr["id"],),
+            ).fetchall()
+        )
+        # Skip empty untouched sessions unless they have slots, scheduled meeting, or rep messages
+        has_slot_data = any(v not in (None, "", False) for v in slots.values())
+        if not rep_msgs and not has_slot_data and not scheduled:
+            continue
+
+        cid = sr.get("customer_id")
+        cust = customers_map.get(int(cid)) if cid else None
+        cname = (cust or {}).get("name") or "Blank Session"
+        comp = (cust or {}).get("company") or ""
+
+        captured_fields = []
+        if cname or comp:
+            captured_fields.append({"field": "Account", "value": f"{cname} · {comp}" if comp else cname})
+        if slots.get("decision_maker"):
+            captured_fields.append({"field": "Decision maker", "value": "Confirmed"})
+        if slots.get("amount"):
+            captured_fields.append({"field": "Budget / Amount", "value": f"INR {int(slots['amount']):,}"})
+        elif slots.get("budget"):
+            captured_fields.append({"field": "Budget", "value": str(slots["budget"])})
+        if slots.get("timeline"):
+            captured_fields.append({"field": "Timeline", "value": str(slots["timeline"])})
+        if slots.get("competitor"):
+            captured_fields.append({"field": "Competitor", "value": str(slots["competitor"])})
+        if slots.get("pain"):
+            captured_fields.append({"field": "Pain point", "value": str(slots["pain"])})
+        if slots.get("next_step"):
+            captured_fields.append({"field": "Next step", "value": str(slots["next_step"])})
+        if scheduled and scheduled.get("start"):
+            captured_fields.append(
+                {
+                    "field": "Meeting booked",
+                    "value": f"{scheduled.get('title') or 'Follow-up'} ({scheduled['start']})",
+                }
+            )
+        if sr.get("last_probability") is not None:
+            captured_fields.append(
+                {"field": "Win score", "value": f"{int(round(float(sr['last_probability']) * 100))}%"}
+            )
+
+        transcript_text = " | ".join(m["content"] for m in rep_msgs if m.get("content"))
+        captures.append(
+            {
+                "id": sr["id"],
+                "channel": "Voice Sales Coach",
+                "status": "synced",
+                "rep": sr.get("rep") or "Priya",
+                "engine": "coach",
+                "timestamp": sr.get("updated_at") or sr.get("created_at"),
+                "customer_id": cid,
+                "customer_name": cname,
+                "company": comp,
+                "deal_id": sr.get("deal_id"),
+                "transcript": transcript_text or "(Discovery session context loaded from CRM)",
+                "summary_note": slots.get("pain") or slots.get("next_step") or "",
+                "captured_fields": captured_fields,
+                "written_items": [f"{f['field']}: {f['value']}" for f in captured_fields],
+            }
+        )
+
+    captures.sort(key=lambda c: c.get("timestamp") or "", reverse=True)
+    return captures
+
+
+def get_crm_overview() -> dict[str, Any]:
+    """Return full Sample CRM state so the user can inspect all captured voice & manual CRM records."""
+    now_dt = _now_ist_naive()
+    with get_conn() as conn:
+        customers_raw = rows_to_dicts(
+            conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
+        )
+        deals_raw = rows_to_dicts(conn.execute("SELECT * FROM deals ORDER BY id DESC").fetchall())
+        events = _enrich_events(conn, now_dt)
+        activities = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT a.*, c.name AS customer_name, c.company AS company,
+                       d.title AS deal_title, d.stage AS deal_stage
+                FROM activities a
+                LEFT JOIN customers c ON c.id = a.customer_id
+                LEFT JOIN deals d ON d.id = a.deal_id
+                ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
+                         COALESCE(a.due_date, '9999-12-31') ASC,
+                         a.id DESC
+                """
+            ).fetchall()
+        )
+        notes = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT n.*, c.name AS customer_name, c.company AS company,
+                       d.title AS deal_title, d.stage AS deal_stage
+                FROM notes n
+                LEFT JOIN customers c ON c.id = n.customer_id
+                LEFT JOIN deals d ON d.id = n.deal_id
+                ORDER BY n.id DESC
+                """
+            ).fetchall()
+        )
+        voice_captures = _build_voice_captures(conn)
+
+        customers_map = {int(c["id"]): c for c in customers_raw}
+        deal_by_cid: dict[int, dict[str, Any]] = {}
+        deals_enriched: list[dict[str, Any]] = []
+        for d in deals_raw:
+            pred = _latest_prediction_for_deal(conn, int(d["id"]))
+            cust = customers_map.get(int(d["customer_id"])) if d.get("customer_id") else None
+            enriched = {
+                **d,
+                "customer_name": (cust or {}).get("name"),
+                "company": (cust or {}).get("company"),
+                "industry": (cust or {}).get("industry"),
+                "probability": pred["probability"],
+                "tier": pred["tier"],
+            }
+            deals_enriched.append(enriched)
+            if d.get("customer_id") and int(d["customer_id"]) not in deal_by_cid:
+                deal_by_cid[int(d["customer_id"])] = enriched
+
+        notes_count_by_cid: dict[int, int] = {}
+        for n in notes:
+            if n.get("customer_id"):
+                cid = int(n["customer_id"])
+                notes_count_by_cid[cid] = notes_count_by_cid.get(cid, 0) + 1
+
+        events_count_by_cid: dict[int, int] = {}
+        for ev in events:
+            if ev.get("customer_id"):
+                cid = int(ev["customer_id"])
+                events_count_by_cid[cid] = events_count_by_cid.get(cid, 0) + 1
+
+        customers_enriched: list[dict[str, Any]] = []
+        for c in customers_raw:
+            cid = int(c["id"])
+            latest_deal = deal_by_cid.get(cid)
+            customers_enriched.append(
+                {
+                    **c,
+                    "deal_id": latest_deal["id"] if latest_deal else None,
+                    "deal_stage": latest_deal["stage"] if latest_deal else None,
+                    "deal_amount": latest_deal["amount"] if latest_deal else None,
+                    "deal_probability": latest_deal["probability"] if latest_deal else None,
+                    "notes_count": notes_count_by_cid.get(cid, 0),
+                    "meetings_count": events_count_by_cid.get(cid, 0),
+                }
+            )
+
+    open_tasks = sum(1 for a in activities if a.get("status") != "done")
+    done_tasks = sum(1 for a in activities if a.get("status") == "done")
+
+    return {
+        "crm_name": "MeraCRM (Sample Live CRM)",
+        "summary": {
+            "customers": len(customers_enriched),
+            "deals": len(deals_enriched),
+            "events": len(events),
+            "open_tasks": open_tasks,
+            "completed_tasks": done_tasks,
+            "notes": len(notes),
+            "voice_captures": len(voice_captures),
+        },
+        "voice_captures": voice_captures,
+        "customers": customers_enriched,
+        "deals": deals_enriched,
+        "events": events,
+        "activities": activities,
+        "notes": notes,
+    }
+

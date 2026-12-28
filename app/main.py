@@ -24,9 +24,12 @@ from app.models import (
     CoachScheduleRequest,
     CoachStartRequest,
     ConfirmPlanRequest,
+    CreateMeetingRequest,
+    CreateProspectRequest,
     NoteRequest,
     PrepBrief,
     TTSRequest,
+    UpdateActivityRequest,
 )
 
 logger = logging.getLogger("groundvoice.api")
@@ -61,8 +64,9 @@ async def lifespan(_app: FastAPI):
     _sync_uvicorn_port_from_env()
     db_path = get_db_path()
     init_db(db_path)
-    # Auto-seed default database when starting completely empty (e.g. fresh container volume)
-    if os.environ.get("AUTO_SEED", "1") != "0" and db_path == (BASE_DIR / "data" / "app.db"):
+    # Auto-seed database when starting completely empty (default DB or AUTO_SEED=force on Cloud Run /tmp)
+    auto_seed = os.environ.get("AUTO_SEED", "1")
+    if (auto_seed == "force") or (auto_seed != "0" and db_path == (BASE_DIR / "data" / "app.db")):
         with get_conn(db_path) as conn:
             cnt = int(conn.execute("SELECT COUNT(*) AS c FROM customers").fetchone()["c"])
         if cnt == 0:
@@ -278,6 +282,67 @@ def prep_deal(deal_id: int, refresh: bool = Query(default=False)) -> dict[str, A
 @app.get("/api/stats")
 def stats() -> dict[str, Any]:
     return crm.get_stats()
+
+
+@app.get("/api/dashboard")
+def dashboard(rep: str = Query(default="Priya")) -> dict[str, Any]:
+    return crm.get_dashboard(rep=rep)
+
+
+@app.get("/api/crm/overview")
+def crm_overview() -> dict[str, Any]:
+    return crm.get_crm_overview()
+
+
+@app.post("/api/prospects")
+def create_prospect(req: CreateProspectRequest) -> dict[str, Any]:
+    try:
+        return crm.create_prospect(
+            name=req.name,
+            company=req.company,
+            email=req.email,
+            phone=req.phone,
+            city=req.city,
+            industry=req.industry,
+            title=req.title,
+            deal_title=req.deal_title,
+            stage=req.stage,
+            amount=req.amount,
+            notes=req.notes,
+            rep=req.rep,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/meetings")
+def create_meeting(req: CreateMeetingRequest) -> dict[str, Any]:
+    try:
+        return crm.create_meeting(
+            title=req.title,
+            start=req.start,
+            customer_id=req.customer_id,
+            deal_id=req.deal_id,
+            customer_name=req.customer_name,
+            company=req.company,
+            attendees=req.attendees,
+            notes=req.notes,
+            rep=req.rep,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/activities/{activity_id}")
+def update_activity(activity_id: int, req: UpdateActivityRequest) -> dict[str, Any]:
+    try:
+        return crm.update_activity_status(activity_id=activity_id, status=req.status)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/coach")

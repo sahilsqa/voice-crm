@@ -157,3 +157,35 @@ class CoachScheduleRequest(BaseModel):
 class TTSRequest(BaseModel):
     text: str
     language: str | None = None
+
+
+class CreateProspectRequest(BaseModel):
+    name: str
+    company: str
+    email: str | None = None
+    phone: str | None = None
+    city: str | None = None
+    industry: str | None = None
+    title: str | None = None
+    deal_title: str | None = None
+    stage: str = "contacted"
+    amount: int = 15000
+    notes: str | None = None
+    rep: str = "Priya"
+
+
+class CreateMeetingRequest(BaseModel):
+    customer_id: int | None = None
+    deal_id: int | None = None
+    customer_name: str | None = None
+    company: str | None = None
+    title: str
+    start: str
+    attendees: str | None = None
+    notes: str | None = None
+    rep: str = "Priya"
+
+
+class UpdateActivityRequest(BaseModel):
+    status: Literal["open", "done"]
+

@@ -12,3 +12,8 @@ pitch/render/
 
 # rendered deck previews
 pitch/render/
+
+# Cloud Run buildless vendored deps & local project binding
+vendor/
+.firebaserc
+

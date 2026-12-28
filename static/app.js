@@ -39,7 +39,15 @@
     rep: loadStoredRep(),
     health: null,
     stats: null,
-    activeScreen: "coach",
+    activeScreen: "home",
+
+    // Home & Sample CRM state
+    dashboard: null,
+    homeMeetingFilter: "all",
+    crmData: null,
+    crmTab: "captures",
+    crmSearch: "",
+    meetingModalMode: "existing",
 
     // Log tab state
     currentPlan: null,
@@ -366,6 +374,11 @@
     } catch (_e) {
       // ignore background refresh error
     }
+    if (state.activeScreen === "home") {
+      loadDashboard();
+    } else if (state.activeScreen === "crm") {
+      loadCrmOverview();
+    }
   }
 
   function syncBodyDockClasses() {
@@ -385,19 +398,27 @@
     state.activeScreen = screenName;
     toggleRepPopover(false);
     closeScheduleSheet();
+    closeMeetingModal();
+    closeProspectModal();
 
+    const isHome = screenName === "home";
     const isCoach = screenName === "coach";
     const isNote = screenName === "note";
     const isPipeline = screenName === "pipeline";
+    const isCrm = screenName === "crm";
 
+    el("screen-home").classList.toggle("hidden", !isHome);
     el("screen-coach").classList.toggle("hidden", !isCoach);
     el("screen-note").classList.toggle("hidden", !isNote);
     el("screen-pipeline").classList.toggle("hidden", !isPipeline);
+    el("screen-crm").classList.toggle("hidden", !isCrm);
 
     const tabs = [
+      ["nav-home", isHome],
       ["nav-coach", isCoach],
       ["nav-note", isNote],
       ["nav-pipeline", isPipeline],
+      ["nav-crm", isCrm],
     ];
     tabs.forEach(([id, active]) => {
       const btn = el(id);
@@ -410,7 +431,9 @@
       }
     });
 
-    if (isPipeline) {
+    if (isHome) {
+      loadDashboard();
+    } else if (isPipeline) {
       el("deal-detail-view").classList.add("hidden");
       el("pipeline-list-view").classList.remove("hidden");
       loadDealsAndStats();
@@ -418,6 +441,8 @@
       if (!el("coach-picker-view").classList.contains("hidden")) {
         loadCoachRecentSessions();
       }
+    } else if (isCrm) {
+      loadCrmOverview();
     }
     syncBodyDockClasses();
   }
@@ -3551,15 +3576,20 @@
             <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
         </div>
-        <h1 class="h1">Saved</h1>
+        <h1 class="h1">Saved to CRM</h1>
         <p class="success-timing">Logged in ${escapeHtml(elapsedSec)}s — typing takes ~4 min</p>
         <div class="success-actions">
-          <button id="btn-view-deal" class="btn btn-primary" type="button">View deal</button>
-          <button id="btn-new-note" class="btn btn-secondary" type="button">Log another</button>
+          <button id="btn-view-crm" class="btn btn-primary" type="button">View in CRM</button>
+          <button id="btn-view-deal" class="btn btn-secondary" type="button">View deal</button>
+          <button id="btn-new-note" class="btn btn-ghost" type="button">Log another</button>
         </div>
       </div>
     `;
 
+    el("btn-view-crm").addEventListener("click", () => {
+      state.crmTab = "captures";
+      switchScreen("crm");
+    });
     el("btn-view-deal").addEventListener("click", () => {
       switchScreen("pipeline");
       openDealDetail(receipt.deal_id);
@@ -3899,16 +3929,868 @@
   }
 
   // ===========================================================================
+  // HOME COMMAND CENTER & SAMPLE CRM (MeraCRM)
+  // ===========================================================================
+
+  function formatCompactInr(amount) {
+    const num = Number(amount || 0);
+    if (Number.isNaN(num)) return "₹0";
+    if (num >= 100000) {
+      return "₹" + (num / 100000).toFixed(num >= 1000000 ? 1 : 2).replace(/\.00$/, "") + "L";
+    }
+    return "₹" + num.toLocaleString("en-IN");
+  }
+
+  function formatMeetingDayHour(iso) {
+    if (!iso) return { day: "TBD", hour: "--:--" };
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return { day: String(iso).slice(0, 10), hour: String(iso).slice(11, 16) || "--:--" };
+    const now = new Date();
+    const isToday =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const tom = new Date(now);
+    tom.setDate(now.getDate() + 1);
+    const isTomorrow =
+      d.getFullYear() === tom.getFullYear() &&
+      d.getMonth() === tom.getMonth() &&
+      d.getDate() === tom.getDate();
+    const day = isToday
+      ? "Today"
+      : isTomorrow
+      ? "Tomorrow"
+      : d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return { day, hour: `${hh}:${mm}` };
+  }
+
+  function formatSourceLabel(src) {
+    const map = {
+      voice_note: "Voice Capture",
+      manual_prospect: "Manual Prospect",
+      manual_meeting: "Logged Meeting",
+      field_visit: "Field Visit",
+      trade_show: "Trade Show",
+      referral: "Referral",
+      inbound: "Inbound",
+    };
+    return map[src] || (src ? String(src).replace(/_/g, " ") : "CRM");
+  }
+
+  function meetingStatusPill(status, label) {
+    const tone =
+      status === "overdue"
+        ? "pill-danger"
+        : status === "due_today"
+        ? "pill-warn"
+        : status === "upcoming"
+        ? "pill-accent"
+        : "pill-neutral";
+    return `<span class="pill ${tone}">${escapeHtml(label || status)}</span>`;
+  }
+
+  function renderHomeGreeting() {
+    const greetEl = el("home-greeting");
+    const dateEl = el("home-date-pill");
+    if (greetEl) {
+      greetEl.textContent = `Hi, ${state.rep}`;
+    }
+    if (dateEl) {
+      dateEl.textContent = new Date().toLocaleDateString("en-IN", {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      });
+    }
+  }
+
+  function renderHomeKpis(kpis) {
+    const grid = el("home-kpi-grid");
+    if (!grid || !kpis) return;
+
+    grid.innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Meetings</span>
+          ${
+            kpis.meetings_due > 0
+              ? `<span class="kpi-chip tone-warn">${kpis.meetings_due} due</span>`
+              : `<span class="kpi-chip tone-accent">This week</span>`
+          }
+        </div>
+        <div class="kpi-value">${escapeHtml(kpis.meetings_this_week)}</div>
+        <div class="kpi-sub">${kpis.meetings_upcoming} upcoming · ${kpis.meetings_completed} done</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Due</span>
+          ${
+            kpis.overdue_tasks > 0
+              ? `<span class="kpi-chip tone-danger">${kpis.overdue_tasks} overdue</span>`
+              : `<span class="kpi-chip tone-accent">Clear</span>`
+          }
+        </div>
+        <div class="kpi-value">${escapeHtml(kpis.open_tasks + kpis.meetings_overdue)}</div>
+        <div class="kpi-sub">${kpis.open_tasks} tasks · ${kpis.meetings_overdue} unlogged</div>
+      </div>
+
+      <button id="kpi-btn-pipeline" class="kpi-card" type="button">
+        <div class="kpi-top">
+          <span class="kpi-label">Pipeline</span>
+          <span class="kpi-chip tone-accent">${kpis.hot_deals} hot</span>
+        </div>
+        <div class="kpi-value">${escapeHtml(formatCompactInr(kpis.open_pipeline_inr))}</div>
+        <div class="kpi-sub">${kpis.active_deals} deals</div>
+      </button>
+
+      <button id="kpi-btn-crm" class="kpi-card" type="button">
+        <div class="kpi-top">
+          <span class="kpi-label">CRM synced</span>
+          <span class="kpi-chip tone-accent">${Math.round(Number(kpis.minutes_saved || 0))}m saved</span>
+        </div>
+        <div class="kpi-value">${escapeHtml(kpis.voice_captures)}</div>
+        <div class="kpi-sub">Open MeraCRM →</div>
+      </button>
+    `;
+
+    const pipeBtn = el("kpi-btn-pipeline");
+    if (pipeBtn) pipeBtn.addEventListener("click", () => switchScreen("pipeline"));
+    const crmBtn = el("kpi-btn-crm");
+    if (crmBtn) {
+      crmBtn.addEventListener("click", () => {
+        state.crmTab = "captures";
+        switchScreen("crm");
+      });
+    }
+  }
+
+  async function handleNotificationAction(action, isSecondary) {
+    if (!action) return;
+    if (isSecondary && action.deal_id) {
+      switchScreen("pipeline");
+      openDealDetail(Number(action.deal_id));
+      return;
+    }
+    if (action.type === "coach") {
+      switchScreen("coach");
+      if (action.customer_id) {
+        startCoachSession(Number(action.customer_id));
+      } else {
+        showCoachPicker();
+      }
+    } else if (action.type === "log") {
+      resetToNewNote();
+      switchScreen("note");
+      if (action.prefill) {
+        el("note-textarea").value = action.prefill;
+      }
+      el("note-textarea").focus();
+    } else if (action.type === "deal" && action.deal_id) {
+      switchScreen("pipeline");
+      openDealDetail(Number(action.deal_id));
+    } else if (action.type === "complete_task" && action.activity_id) {
+      try {
+        await apiJson(`/api/activities/${action.activity_id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "done" }),
+        });
+        showToast("Done");
+        loadDashboard();
+        if (state.crmData) loadCrmOverview();
+      } catch (err) {
+        showToast(err.message || "Could not update task.", true);
+      }
+    }
+  }
+
+  function compactAlertCopy(n) {
+    const rawTitle = n.title || "";
+    const shortTitle = rawTitle
+      .replace(/^Log call notes for\s+/i, "")
+      .replace(/^Prep before meeting\s+/i, "")
+      .replace(/^Prepare for\s+/i, "")
+      .replace(/^Follow up on\s+/i, "");
+    const cta =
+      n.kind === "log_meeting"
+        ? "Log"
+        : n.kind === "prep_meeting"
+        ? "Prep"
+        : n.kind === "task_overdue" || n.kind === "task_due"
+        ? "Done"
+        : "Open";
+    const shortBadge =
+      n.kind === "log_meeting"
+        ? "Log call"
+        : n.kind === "task_overdue"
+        ? "Overdue"
+        : n.kind === "task_due"
+        ? "Today"
+        : n.badge || "";
+    return { shortTitle, shortBadge, cta };
+  }
+
+  function renderHomeNotifications(notifications) {
+    const box = el("home-notifications-list");
+    const badge = el("home-notif-count");
+    if (!box) return;
+    const list = (notifications || []).slice(0, 6);
+    if (badge) {
+      badge.textContent = String(list.length);
+      badge.className = `pill ${list.some((n) => n.priority === "high") ? "pill-danger" : "pill-accent"}`;
+    }
+    if (!list.length) {
+      box.innerHTML = `<div class="list-empty">All clear</div>`;
+      return;
+    }
+
+    box.innerHTML = list
+      .map((n, idx) => {
+        const { shortTitle, shortBadge, cta } = compactAlertCopy(n);
+        const dotTone = n.priority === "high" ? "tone-high" : n.priority === "medium" ? "tone-medium" : "";
+        return `
+          <div class="compact-row">
+            <div class="compact-row-left">
+              <span class="alert-dot ${dotTone}" aria-hidden="true"></span>
+              <div class="compact-main">
+                <div class="compact-title">${escapeHtml(shortTitle)}</div>
+                <div class="compact-sub">${escapeHtml(shortBadge)}</div>
+              </div>
+            </div>
+            <div class="compact-row-right">
+              <button class="btn ${n.priority === "high" ? "btn-primary" : "btn-secondary"} btn-xs notif-cta-btn" data-notif-idx="${idx}" type="button">${escapeHtml(cta)}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    box.querySelectorAll(".notif-cta-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = list[Number(btn.dataset.notifIdx)];
+        if (item) handleNotificationAction(item.action, false);
+      });
+    });
+  }
+
+  function renderHomeMeetings(meetings) {
+    const box = el("home-meetings-list");
+    if (!box) return;
+    const all = meetings || [];
+    const filter = state.homeMeetingFilter || "all";
+    const filtered = all.filter((m) => {
+      if (filter === "due") return m.status === "overdue" || m.status === "due_today";
+      if (filter === "upcoming") return m.status === "upcoming";
+      return true;
+    });
+
+    if (!filtered.length) {
+      box.innerHTML = `<div class="list-empty">No meetings</div>`;
+      return;
+    }
+
+    box.innerHTML = filtered
+      .map((m) => {
+        const dt = formatMeetingDayHour(m.start_at);
+        const shortDay = dt.day === "Tomorrow" ? "Tom" : dt.day;
+        const shortStatus =
+          m.status === "overdue"
+            ? "Due"
+            : m.status === "due_today"
+            ? "Today"
+            : m.status === "upcoming"
+            ? "Next"
+            : "Done";
+        return `
+          <div class="compact-row">
+            <div class="compact-row-left">
+              <span class="compact-time">${escapeHtml(shortDay)} ${escapeHtml(dt.hour)}</span>
+              <div class="compact-main">
+                <div class="compact-title">${escapeHtml(m.company || m.title)}</div>
+                <div class="compact-sub">${escapeHtml(m.customer_name || m.title)}</div>
+              </div>
+            </div>
+            <div class="compact-row-right">
+              ${meetingStatusPill(m.status, shortStatus)}
+              <button class="btn btn-ghost btn-xs mtg-log-btn" data-title="${escapeHtml(m.title)}" data-who="${escapeHtml(m.customer_name || "")}" data-company="${escapeHtml(m.company || "")}" type="button">Log</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    box.querySelectorAll(".mtg-log-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        resetToNewNote();
+        switchScreen("note");
+        const who = btn.dataset.who;
+        const company = btn.dataset.company;
+        el("note-textarea").value = `Met ${who || "client"}${company ? ` at ${company}` : ""}. `;
+        el("note-textarea").focus();
+      });
+    });
+  }
+
+  async function loadDashboard() {
+    try {
+      const data = await apiJson(`/api/dashboard?rep=${encodeURIComponent(state.rep)}`);
+      state.dashboard = data;
+      renderHomeGreeting();
+      renderHomeKpis(data.kpis);
+      renderHomeNotifications(data.notifications);
+      renderHomeMeetings(data.meetings);
+    } catch (err) {
+      if (!state.dashboard) {
+        showToast(err.message || "Could not load dashboard.", true);
+      }
+    }
+  }
+
+  // --- Log Meeting Modal ---
+  function setMeetingModalMode(mode) {
+    state.meetingModalMode = mode;
+    const isExisting = mode === "existing";
+    el("btn-mtg-mode-existing").classList.toggle("active", isExisting);
+    el("btn-mtg-mode-existing").setAttribute("aria-pressed", String(isExisting));
+    el("btn-mtg-mode-new").classList.toggle("active", !isExisting);
+    el("btn-mtg-mode-new").setAttribute("aria-pressed", String(!isExisting));
+    el("mtg-existing-fields").classList.toggle("hidden", !isExisting);
+    el("mtg-new-fields").classList.toggle("hidden", isExisting);
+  }
+
+  async function openMeetingModal() {
+    setMeetingModalMode("existing");
+    el("meeting-title-input").value = "";
+    el("meeting-attendees-input").value = "";
+    el("meeting-notes-input").value = "";
+    el("meeting-new-name").value = "";
+    el("meeting-new-company").value = "";
+    el("meeting-start-input").value = defaultScheduleDateTime();
+
+    const select = el("meeting-customer-select");
+    const renderOptions = (customers) => {
+      if (!customers || !customers.length) {
+        select.innerHTML = `<option value="">No CRM accounts yet — switch to New prospect</option>`;
+        return;
+      }
+      select.innerHTML = customers
+        .map(
+          (c) =>
+            `<option value="${c.id}">${escapeHtml(c.name)}${c.company ? ` · ${escapeHtml(c.company)}` : ""}</option>`
+        )
+        .join("");
+    };
+
+    if (state.crmData && state.crmData.customers && state.crmData.customers.length) {
+      renderOptions(state.crmData.customers);
+    } else {
+      select.innerHTML = `<option value="">Loading CRM accounts…</option>`;
+    }
+    el("meeting-modal-backdrop").classList.remove("hidden");
+
+    try {
+      const overview = await apiJson("/api/crm/overview");
+      state.crmData = overview;
+      renderOptions(overview.customers || []);
+    } catch (_err) {
+      if (!state.crmData || !state.crmData.customers || !state.crmData.customers.length) {
+        try {
+          const list = await apiJson("/api/customers?q=");
+          renderOptions(list || []);
+        } catch (_err2) {
+          select.innerHTML = `<option value="">Could not load accounts — use New prospect</option>`;
+        }
+      }
+    }
+    el("meeting-title-input").focus();
+  }
+
+  function closeMeetingModal() {
+    const node = el("meeting-modal-backdrop");
+    if (node) node.classList.add("hidden");
+  }
+
+  async function submitMeetingForm(ev) {
+    ev.preventDefault();
+    const title = el("meeting-title-input").value.trim();
+    const start = el("meeting-start-input").value.trim();
+    const attendees = el("meeting-attendees-input").value.trim() || null;
+    const notes = el("meeting-notes-input").value.trim() || null;
+
+    const payload = { title, start, attendees, notes, rep: state.rep };
+    if (state.meetingModalMode === "existing") {
+      const cidVal = el("meeting-customer-select").value;
+      if (!cidVal) {
+        showToast("Please select a CRM account.", true);
+        return;
+      }
+      payload.customer_id = Number(cidVal);
+    } else {
+      payload.customer_name = el("meeting-new-name").value.trim();
+      payload.company = el("meeting-new-company").value.trim();
+      if (!payload.customer_name && !payload.company) {
+        showToast("Enter a prospect name or company.", true);
+        return;
+      }
+    }
+
+    const btn = el("btn-save-meeting");
+    btn.disabled = true;
+    btn.textContent = "Saving to CRM…";
+    try {
+      await apiJson("/api/meetings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeMeetingModal();
+      showToast("Meeting saved to MeraCRM");
+      loadDashboard();
+      runCoachCustomerSearch(el("coach-customer-search").value || "");
+      if (state.activeScreen === "crm" || state.crmData) {
+        loadCrmOverview();
+      }
+    } catch (err) {
+      showToast(err.message || "Could not save meeting.", true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Save meeting to CRM";
+    }
+  }
+
+  // --- Add Prospect Modal ---
+  function openProspectModal() {
+    el("prospect-form").reset();
+    el("prospect-stage").value = "qualified";
+    el("prospect-amount").value = "25000";
+    el("prospect-modal-backdrop").classList.remove("hidden");
+    el("prospect-name").focus();
+  }
+
+  function closeProspectModal() {
+    const node = el("prospect-modal-backdrop");
+    if (node) node.classList.add("hidden");
+  }
+
+  async function submitProspectForm(ev) {
+    ev.preventDefault();
+    const payload = {
+      name: el("prospect-name").value.trim(),
+      company: el("prospect-company").value.trim(),
+      title: el("prospect-title").value.trim() || null,
+      industry: el("prospect-industry").value || "trading",
+      phone: el("prospect-phone").value.trim() || null,
+      email: el("prospect-email").value.trim() || null,
+      city: el("prospect-city").value.trim() || null,
+      stage: el("prospect-stage").value || "qualified",
+      amount: Number(el("prospect-amount").value || 0),
+      notes: el("prospect-notes").value.trim() || null,
+      rep: state.rep,
+    };
+    if (!payload.name || !payload.company) {
+      showToast("Contact name and company are required.", true);
+      return;
+    }
+
+    const btn = el("btn-save-prospect");
+    btn.disabled = true;
+    btn.textContent = "Adding to CRM…";
+    try {
+      const res = await apiJson("/api/prospects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeProspectModal();
+      const pct = res.prediction ? Math.round(res.prediction.probability * 100) : null;
+      showToast(
+        `Added ${payload.company} to MeraCRM` + (pct !== null ? ` (${pct}% win chance)` : "")
+      );
+      loadDashboard();
+      runCoachCustomerSearch(el("coach-customer-search").value || "");
+      if (state.activeScreen === "crm" || state.crmData) {
+        loadCrmOverview();
+      }
+    } catch (err) {
+      showToast(err.message || "Could not add prospect.", true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Add prospect to CRM";
+    }
+  }
+
+  // --- Sample CRM (MeraCRM) View ---
+  function matchesCrmQuery(obj, q) {
+    if (!q) return true;
+    const hay = JSON.stringify(obj || {}).toLowerCase();
+    return hay.includes(q);
+  }
+
+  function renderCrmSummary(summary) {
+    const strip = el("crm-summary-strip");
+    if (!strip || !summary) return;
+    const items = [
+      { label: "Voice Captures", val: summary.voice_captures },
+      { label: "Contacts", val: summary.customers },
+      { label: "Deals", val: summary.deals },
+      { label: "Meetings", val: summary.events },
+      { label: "Open Tasks", val: summary.open_tasks },
+      { label: "CRM Notes", val: summary.notes },
+    ];
+    strip.innerHTML = items
+      .map(
+        (it) => `
+        <div class="crm-stat-pill">
+          <div class="crm-stat-val">${escapeHtml(it.val)}</div>
+          <div class="crm-stat-lbl">${escapeHtml(it.label)}</div>
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  function renderCrmView() {
+    const box = el("crm-content");
+    const data = state.crmData;
+
+    // Sync subtab active buttons even while data loads
+    document.querySelectorAll("#crm-subtabs .filter-pill").forEach((btn) => {
+      const active = btn.dataset.crmTab === state.crmTab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+
+    if (!box) return;
+    if (!data) {
+      box.innerHTML = `<div class="surface-card list-empty">Loading MeraCRM records…</div>`;
+      return;
+    }
+
+    renderCrmSummary(data.summary);
+
+    const q = (state.crmSearch || "").trim().toLowerCase();
+
+    if (state.crmTab === "captures") {
+      const captures = (data.voice_captures || []).filter((c) => matchesCrmQuery(c, q));
+      if (!captures.length) {
+        box.innerHTML = `
+          <div class="surface-card list-empty">
+            No voice agent captures match your filter yet. Record a call in the <strong>Log</strong> tab or start a <strong>Coach</strong> session to watch structured CRM fields populate here automatically.
+          </div>
+        `;
+        return;
+      }
+
+      box.innerHTML = captures
+        .map((c) => {
+          const statusTone =
+            c.status === "confirmed" || c.status === "synced"
+              ? "pill-accent"
+              : c.status === "cancelled"
+              ? "pill-danger"
+              : "pill-warn";
+          const statusText =
+            c.status === "confirmed"
+              ? "Synced to CRM"
+              : c.status === "synced"
+              ? "Coach synced"
+              : c.status;
+          return `
+            <article class="capture-card">
+              <div class="capture-card-head">
+                <div class="capture-card-id">
+                  <span class="pill pill-neutral">${escapeHtml(c.channel)}</span>
+                  <span class="pill ${statusTone}">${escapeHtml(statusText)}</span>
+                  <span class="caption">${escapeHtml(c.rep || "Priya")} · ${escapeHtml(formatBookedDateTime(c.timestamp))} · Engine: ${escapeHtml(engineDisplayName(c.engine))}</span>
+                </div>
+                <div class="meeting-actions">
+                  ${
+                    c.deal_id
+                      ? `<button class="btn btn-secondary btn-xs crm-open-deal" data-did="${c.deal_id}" type="button">Open deal</button>`
+                      : ""
+                  }
+                  ${
+                    c.customer_id
+                      ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${c.customer_id}" type="button">Coach</button>`
+                      : ""
+                  }
+                </div>
+              </div>
+
+              <div class="capture-transcript-box">
+                <div class="capture-transcript-label">Voice / Agent Input Captured</div>
+                <div class="capture-transcript-text">“${escapeHtml(c.transcript)}”</div>
+              </div>
+
+              <div>
+                <div class="capture-transcript-label" style="margin-bottom:8px;">Structured CRM Fields Extracted &amp; Written</div>
+                <div class="capture-fields-grid">
+                  ${(c.captured_fields || [])
+                    .map(
+                      (f) => `
+                    <div class="capture-field-cell">
+                      <div class="capture-field-k">${escapeHtml(f.field)}</div>
+                      <div class="capture-field-v">${escapeHtml(f.value)}</div>
+                    </div>
+                  `
+                    )
+                    .join("")}
+                </div>
+              </div>
+
+              ${
+                c.summary_note
+                  ? `<div class="capture-card-foot"><span class="caption"><strong>CRM Note saved:</strong> ${escapeHtml(c.summary_note)}</span></div>`
+                  : ""
+              }
+            </article>
+          `;
+        })
+        .join("");
+    } else if (state.crmTab === "contacts") {
+      const contacts = (data.customers || []).filter((c) => matchesCrmQuery(c, q));
+      if (!contacts.length) {
+        box.innerHTML = `<div class="surface-card list-empty">No matching contacts in MeraCRM.</div>`;
+        return;
+      }
+      box.innerHTML = `
+        <div class="crm-table-wrap">
+          <table class="crm-table">
+            <thead>
+              <tr>
+                <th>Contact &amp; Company</th>
+                <th>Source</th>
+                <th>Contact Info</th>
+                <th>Active Deal</th>
+                <th>Activity</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${contacts
+                .map((c) => {
+                  const srcTone =
+                    c.source === "voice_note"
+                      ? "pill-accent"
+                      : c.source === "manual_prospect" || c.source === "manual_meeting"
+                      ? "pill-warn"
+                      : "pill-neutral";
+                  return `
+                    <tr>
+                      <td>
+                        <div class="td-strong">${escapeHtml(c.name)}</div>
+                        <div class="td-sub">${escapeHtml(c.company || "")}${c.city ? ` · ${escapeHtml(c.city)}` : ""}${c.industry ? ` · ${escapeHtml(formatIndustry(c.industry))}` : ""}</div>
+                      </td>
+                      <td><span class="pill ${srcTone}">${escapeHtml(formatSourceLabel(c.source))}</span></td>
+                      <td>
+                        <div>${escapeHtml(c.phone || "—")}</div>
+                        <div class="td-sub">${escapeHtml(c.email || "")}</div>
+                      </td>
+                      <td>
+                        ${
+                          c.deal_stage
+                            ? `<div class="td-strong">${escapeHtml(c.deal_stage)}</div><div class="td-sub">${escapeHtml(formatInr(c.deal_amount))}</div>`
+                            : `<span class="caption">No deal</span>`
+                        }
+                      </td>
+                      <td>
+                        <div class="caption">${c.meetings_count || 0} meetings · ${c.notes_count || 0} notes</div>
+                      </td>
+                      <td>
+                        <div class="meeting-actions" style="justify-content:flex-start;">
+                          <button class="btn btn-secondary btn-xs crm-open-coach" data-cid="${c.id}" type="button">Coach</button>
+                          ${
+                            c.deal_id
+                              ? `<button class="btn btn-ghost btn-xs crm-open-deal" data-did="${c.deal_id}" type="button">Deal</button>`
+                              : ""
+                          }
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (state.crmTab === "deals") {
+      const deals = (data.deals || []).filter((d) => matchesCrmQuery(d, q));
+      if (!deals.length) {
+        box.innerHTML = `<div class="surface-card list-empty">No matching deals in MeraCRM.</div>`;
+        return;
+      }
+      box.innerHTML = `
+        <div class="crm-table-wrap">
+          <table class="crm-table">
+            <thead>
+              <tr>
+                <th>Deal &amp; Account</th>
+                <th>Stage</th>
+                <th>Value</th>
+                <th>Win Chance</th>
+                <th>Next Step / Last Note</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${deals
+                .map((d) => {
+                  const pct = Math.round(Number(d.probability || 0) * 100);
+                  const tone = chancePillTone(pct);
+                  return `
+                    <tr>
+                      <td>
+                        <div class="td-strong">${escapeHtml(d.company || d.title)}</div>
+                        <div class="td-sub">${escapeHtml(d.customer_name || "")} · ${escapeHtml(d.title)}${d.competitor ? ` · vs ${escapeHtml(d.competitor)}` : ""}</div>
+                      </td>
+                      <td><span class="pill pill-neutral">${escapeHtml(d.stage)}</span></td>
+                      <td class="td-num">${escapeHtml(formatInr(d.amount))}</td>
+                      <td><span class="pill pill-${tone}">${pct}%</span></td>
+                      <td>
+                        <div>${escapeHtml(d.next_step || "—")}</div>
+                        <div class="td-sub">${escapeHtml((d.last_note || "").slice(0, 72))}</div>
+                      </td>
+                      <td>
+                        <button class="btn btn-secondary btn-xs crm-open-deal" data-did="${d.id}" type="button">Inspect</button>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (state.crmTab === "activity") {
+      const events = (data.events || []).filter((e) => matchesCrmQuery(e, q));
+      const activities = (data.activities || []).filter((a) => matchesCrmQuery(a, q));
+
+      const eventsHtml = events.length
+        ? events
+            .map((m) => {
+              const dt = formatMeetingDayHour(m.start_at);
+              return `
+                <div class="meeting-card">
+                  <div class="meeting-top">
+                    <div class="meeting-time-box">
+                      <div class="meeting-day">${escapeHtml(dt.day)}</div>
+                      <div class="meeting-hour">${escapeHtml(dt.hour)}</div>
+                    </div>
+                    <div class="meeting-info">
+                      <div class="meeting-title-row">
+                        <span class="meeting-title">${escapeHtml(m.title)}</span>
+                        ${meetingStatusPill(m.status, m.status_label)}
+                      </div>
+                      <div class="meeting-meta">${escapeHtml([m.customer_name, m.company].filter(Boolean).join(" · "))}${m.attendees ? ` · ${escapeHtml(m.attendees)}` : ""}</div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="list-empty">No meetings logged yet.</div>`;
+
+      const tasksHtml = activities.length
+        ? activities
+            .map((a) => {
+              const isDone = a.status === "done";
+              return `
+                <label class="task-row ${isDone ? "is-done" : ""}">
+                  <input type="checkbox" class="task-check crm-task-toggle" data-aid="${a.id}" ${isDone ? "checked" : ""} />
+                  <span class="row-body">
+                    <span class="task-title" style="display:block;">${escapeHtml(a.title)}</span>
+                    <span class="caption">${escapeHtml([a.company || a.customer_name, a.due_date ? `Due ${a.due_date}` : ""].filter(Boolean).join(" · "))}</span>
+                  </span>
+                </label>
+              `;
+            })
+            .join("")
+        : `<div class="list-empty">No tasks in CRM.</div>`;
+
+      box.innerHTML = `
+        <div class="crm-activity-grid">
+          <div class="surface-card home-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="h2">Meetings (${events.length})</h2>
+                <p class="caption">Calendar events captured via voice, coach, or manual log</p>
+              </div>
+            </div>
+            <div class="meeting-list">${eventsHtml}</div>
+          </div>
+
+          <div class="surface-card home-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="h2">Follow-up tasks (${activities.length})</h2>
+                <p class="caption">Check off tasks to sync status with Home notifications</p>
+              </div>
+            </div>
+            <div class="notif-list">${tasksHtml}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Attach CRM row actions
+    box.querySelectorAll(".crm-open-deal").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchScreen("pipeline");
+        openDealDetail(Number(btn.dataset.did));
+      });
+    });
+    box.querySelectorAll(".crm-open-coach").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchScreen("coach");
+        startCoachSession(Number(btn.dataset.cid));
+      });
+    });
+    box.querySelectorAll(".crm-task-toggle").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        const aid = Number(chk.dataset.aid);
+        const nextStatus = chk.checked ? "done" : "open";
+        try {
+          await apiJson(`/api/activities/${aid}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: nextStatus }),
+          });
+          showToast(nextStatus === "done" ? "Task completed in CRM" : "Task reopened");
+          loadCrmOverview();
+        } catch (err) {
+          chk.checked = !chk.checked;
+          showToast(err.message || "Could not update task.", true);
+        }
+      });
+    });
+  }
+
+  async function loadCrmOverview() {
+    try {
+      const data = await apiJson("/api/crm/overview");
+      state.crmData = data;
+      renderCrmView();
+    } catch (err) {
+      if (!state.crmData) {
+        showToast(err.message || "Could not load Sample CRM.", true);
+      }
+    }
+  }
+
+  // ===========================================================================
   // INIT
   // ===========================================================================
   function init() {
     syncRepUi();
 
-    // Brand link -> Coach picker
+    // Brand link -> Home command center
     el("brand-link").addEventListener("click", (ev) => {
       ev.preventDefault();
-      switchScreen("coach");
-      showCoachPicker();
+      switchScreen("home");
     });
 
     // Rep popover
@@ -3922,6 +4804,7 @@
       state.rep = val || "Priya";
       el("rep-initial").textContent = initialOf(state.rep);
       saveStoredRep(state.rep);
+      renderHomeGreeting(state.dashboard);
     });
 
     el("rep-name-input").addEventListener("keydown", (ev) => {
@@ -3944,7 +4827,13 @@
       if (ev.key === "Escape") {
         toggleRepPopover(false);
         const schedBackdrop = el("schedule-sheet-backdrop");
-        if (schedBackdrop && !schedBackdrop.classList.contains("hidden")) {
+        const mtgBackdrop = el("meeting-modal-backdrop");
+        const prospBackdrop = el("prospect-modal-backdrop");
+        if (mtgBackdrop && !mtgBackdrop.classList.contains("hidden")) {
+          closeMeetingModal();
+        } else if (prospBackdrop && !prospBackdrop.classList.contains("hidden")) {
+          closeProspectModal();
+        } else if (schedBackdrop && !schedBackdrop.classList.contains("hidden")) {
           closeScheduleSheet();
         } else if (state.coachVoice.notesOpen) {
           closeCallNotesSheet();
@@ -3980,9 +4869,51 @@
     });
 
     // Primary tabs
+    el("nav-home").addEventListener("click", () => switchScreen("home"));
     el("nav-coach").addEventListener("click", () => switchScreen("coach"));
     el("nav-note").addEventListener("click", () => switchScreen("note"));
     el("nav-pipeline").addEventListener("click", () => switchScreen("pipeline"));
+    el("nav-crm").addEventListener("click", () => switchScreen("crm"));
+
+    // Home actions (voice-first)
+    el("btn-home-voice-log").addEventListener("click", () => {
+      resetToNewNote();
+      switchScreen("note");
+      el("note-textarea").focus();
+    });
+    el("btn-home-coach").addEventListener("click", () => {
+      switchScreen("coach");
+      showCoachPicker();
+    });
+
+    document.querySelectorAll("#home-meeting-filters .filter-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#home-meeting-filters .filter-pill").forEach((other) => {
+          other.classList.toggle("active", other === btn);
+        });
+        state.homeMeetingFilter = btn.dataset.filter || "all";
+        if (state.dashboard) {
+          renderHomeMeetings(state.dashboard.meetings);
+        }
+      });
+    });
+
+    // Sample CRM actions
+    el("btn-crm-test-voice").addEventListener("click", () => {
+      resetToNewNote();
+      switchScreen("note");
+      el("note-textarea").focus();
+    });
+    document.querySelectorAll("#crm-subtabs .filter-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.crmTab = btn.dataset.crmTab || "captures";
+        renderCrmView();
+      });
+    });
+    el("crm-search-input").addEventListener("input", (ev) => {
+      state.crmSearch = ev.target.value || "";
+      renderCrmView();
+    });
 
     // Coach picker
     el("coach-customer-search").addEventListener("input", (ev) => {
@@ -4022,6 +4953,8 @@
 
     // Initial data
     loadHealthAndStats();
+    loadDashboard();
+    loadCrmOverview();
     runCoachCustomerSearch("");
     loadCoachRecentSessions();
   }

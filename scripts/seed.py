@@ -130,6 +130,252 @@ def seed_db(
                 )
                 notes_inserted += 1
 
+        # Map customer_id -> deal_id for seeded meetings, tasks, and voice captures
+        cust_deal_map: dict[int, int] = {}
+        for row in conn.execute("SELECT id, customer_id FROM deals ORDER BY id ASC").fetchall():
+            cust_deal_map[int(row["customer_id"])] = int(row["id"])
+
+        now_ist = (datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=5, minutes=30)).replace(
+            minute=0, second=0, microsecond=0
+        )
+
+        def _fmt_dt(dt_val: datetime) -> str:
+            return dt_val.strftime("%Y-%m-%dT%H:%M")
+
+        def _fmt_end(dt_val: datetime) -> str:
+            return (dt_val + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
+
+        def _fmt_date(dt_val: datetime) -> str:
+            return dt_val.strftime("%Y-%m-%d")
+
+        seed_events = [
+            # Completed earlier this week
+            (
+                cust_deal_map.get(1),
+                "Warehouse attendance walkthrough",
+                now_ist - timedelta(days=2, hours=2),
+                "Rakesh Sharma, Priya",
+            ),
+            (
+                cust_deal_map.get(3),
+                "Showroom site-visit workflow review",
+                now_ist - timedelta(days=2) + timedelta(hours=1),
+                "Meera Iyer, Priya",
+            ),
+            # Wrapped up earlier today -> Due for post-call voice log
+            (
+                cust_deal_map.get(2),
+                "Distributor discovery call",
+                now_ist - timedelta(hours=2),
+                "Rakesh Kumar, Priya",
+            ),
+            # Upcoming later today -> Prep with Coach
+            (
+                cust_deal_map.get(1),
+                "Mera.work commercial proposal walkthrough",
+                now_ist + timedelta(hours=2),
+                "Rakesh Sharma, Finance Partner, Priya",
+            ),
+            # Upcoming tomorrow
+            (
+                cust_deal_map.get(4),
+                "Negotiation & IT security sign-off",
+                (now_ist + timedelta(days=1)).replace(hour=11, minute=30),
+                "S. Kumar, IT Lead, Priya",
+            ),
+            # Upcoming in 2 days
+            (
+                cust_deal_map.get(5),
+                "Field team timesheet pilot kickoff",
+                (now_ist + timedelta(days=2)).replace(hour=15, minute=0),
+                "Ananya Deshmukh, Ops Head, Priya",
+            ),
+        ]
+        events_inserted = 0
+        for did, title, start_dt, attendees in seed_events:
+            if not did:
+                continue
+            conn.execute(
+                """
+                INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (did, title, _fmt_dt(start_dt), _fmt_end(start_dt), attendees, base_time.isoformat()),
+            )
+            events_inserted += 1
+
+        seed_activities = [
+            (
+                cust_deal_map.get(3),
+                3,
+                "Send revised 15-seat annual quote to Meera Iyer",
+                _fmt_date(now_ist - timedelta(days=1)),
+                "open",
+            ),
+            (
+                cust_deal_map.get(4),
+                4,
+                "Share Narmada Packaging case study before security call",
+                _fmt_date(now_ist),
+                "open",
+            ),
+            (
+                cust_deal_map.get(1),
+                1,
+                "Confirm Rakesh's partner attendance for proposal review",
+                _fmt_date(now_ist + timedelta(days=1)),
+                "open",
+            ),
+            (
+                cust_deal_map.get(5),
+                5,
+                "Prepare 7-day pilot onboarding checklist",
+                _fmt_date(now_ist + timedelta(days=2)),
+                "open",
+            ),
+            (
+                cust_deal_map.get(1),
+                1,
+                "Complete Okhla warehouse mobile demo",
+                _fmt_date(now_ist - timedelta(days=2)),
+                "done",
+            ),
+        ]
+        activities_inserted = 0
+        for did, cid, title, due_str, status in seed_activities:
+            if not did:
+                continue
+            conn.execute(
+                """
+                INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (did, cid, title, due_str, status, base_time.isoformat()),
+            )
+            activities_inserted += 1
+
+        # Sample confirmed voice-agent captures so Sample CRM immediately demonstrates live voice-to-CRM mapping
+        sample_plans = [
+            (
+                "plan_seed_acme_01",
+                "Priya",
+                "Did a quick 15 minute mobile demo with Rakesh Sharma at Acme Traders. He liked automatic attendance with shift times and monthly reports for 8 warehouse staff, ready for INR 15,000 annual proposal.",
+                {
+                    "id": "plan_seed_acme_01",
+                    "rep": "Priya",
+                    "engine": "local",
+                    "status": "confirmed",
+                    "customer": {
+                        "match": {
+                            "customer_id": 1,
+                            "name": "Rakesh Sharma",
+                            "company": "Acme Traders",
+                        },
+                        "extracted": {"name": "Rakesh Sharma", "company": "Acme Traders"},
+                    },
+                    "deal_id": cust_deal_map.get(1),
+                    "deal": {
+                        "stage": "qualified",
+                        "amount": 15000,
+                        "product": "Attendance & Timesheet Plan",
+                        "competitor": None,
+                    },
+                    "note": "Completed 15-min mobile demo with Rakesh Sharma; strong interest in automatic attendance & monthly shift reports for 8 warehouse staff.",
+                    "tasks": [
+                        {
+                            "title": "Confirm Rakesh's partner attendance for proposal review",
+                            "due": _fmt_date(now_ist + timedelta(days=1)),
+                        }
+                    ],
+                    "meeting": {
+                        "title": "Mera.work commercial proposal walkthrough",
+                        "start": _fmt_dt(now_ist + timedelta(hours=2)),
+                        "attendees": ["Rakesh Sharma", "Finance Partner"],
+                    },
+                    "signals": {
+                        "decision_maker": True,
+                        "budget_discussed": True,
+                        "competitor_mentioned": False,
+                        "timeline": "this week",
+                    },
+                    "receipt": {
+                        "ok": True,
+                        "customer_id": 1,
+                        "deal_id": cust_deal_map.get(1),
+                        "stage_before": "contacted",
+                        "stage_after": "qualified",
+                        "written": [
+                            "Deal #1: contacted -> qualified",
+                            "Note added",
+                            "Meeting: Mera.work commercial proposal walkthrough",
+                        ],
+                    },
+                },
+                (now_ist - timedelta(days=1, hours=3)).isoformat(),
+            ),
+            (
+                "plan_seed_lumina_02",
+                "Priya",
+                "Spoke with Meera Iyer at Lumina Interiors after showroom walkthrough. Sent 15-seat annual proposal at INR 15,000, she wants site-visit attendance tracking before signing.",
+                {
+                    "id": "plan_seed_lumina_02",
+                    "rep": "Priya",
+                    "engine": "local",
+                    "status": "confirmed",
+                    "customer": {
+                        "match": {
+                            "customer_id": 3,
+                            "name": "Meera Iyer",
+                            "company": "Lumina Interiors",
+                        },
+                        "extracted": {"name": "Meera Iyer", "company": "Lumina Interiors"},
+                    },
+                    "deal_id": cust_deal_map.get(3),
+                    "deal": {
+                        "stage": "proposal",
+                        "amount": 15000,
+                        "product": "Studio CRM Annual Plan",
+                        "competitor": None,
+                    },
+                    "note": "Sent 15-seat annual proposal after showroom walkthrough; Meera wants site-visit attendance workflow confirmation.",
+                    "tasks": [
+                        {
+                            "title": "Send revised 15-seat annual quote to Meera Iyer",
+                            "due": _fmt_date(now_ist - timedelta(days=1)),
+                        }
+                    ],
+                    "meeting": None,
+                    "signals": {
+                        "decision_maker": True,
+                        "budget_discussed": True,
+                        "competitor_mentioned": False,
+                        "timeline": "end of month",
+                    },
+                    "receipt": {
+                        "ok": True,
+                        "customer_id": 3,
+                        "deal_id": cust_deal_map.get(3),
+                        "stage_before": "qualified",
+                        "stage_after": "proposal",
+                        "written": [
+                            "Deal #3: qualified -> proposal",
+                            "Note added",
+                            "Task: Send revised 15-seat annual quote to Meera Iyer",
+                        ],
+                    },
+                },
+                (now_ist - timedelta(days=2, hours=1)).isoformat(),
+            ),
+        ]
+        for pid, rep_name, transcript, payload_obj, ts_str in sample_plans:
+            conn.execute(
+                """
+                INSERT INTO plans (id, rep, transcript, payload, status, created_at, confirmed_at)
+                VALUES (?, ?, ?, ?, 'confirmed', ?, ?)
+                """,
+                (pid, rep_name, transcript, json.dumps(payload_obj), ts_str, ts_str),
+            )
+
         for did in deal_ids:
             score(did, persist=True, conn=conn)
 
@@ -137,6 +383,8 @@ def seed_db(
         "customers": len(customers),
         "deals": deals_inserted,
         "notes": notes_inserted,
+        "events": events_inserted,
+        "activities": activities_inserted,
     }
 
 
@@ -144,5 +392,6 @@ if __name__ == "__main__":
     counts = seed_db()
     print(
         f"Seeded {counts['customers']} customers, "
-        f"{counts['deals']} live deals, {counts['notes']} historical notes."
+        f"{counts['deals']} live deals, {counts['notes']} historical notes, "
+        f"{counts['events']} meetings, {counts['activities']} tasks."
     )
