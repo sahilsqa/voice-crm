@@ -1510,7 +1510,21 @@
     const showEndedToast = Boolean(opts && opts.showEndedToast);
     const durationText = getCallElapsedFormatted();
     const wasActive = state.coachVoice.active;
-    stopCoachVoice();
+    try {
+      stopCoachVoice();
+    } catch (err) {
+      // A cleanup error must never keep the call screen open
+      const cv = state.coachVoice;
+      cv.active = false;
+      cv.liveMode = false;
+      cv.phase = "idle";
+      try {
+        syncCoachVoiceUi();
+      } catch (_e) {
+        const callEl = el("coach-call");
+        if (callEl) callEl.classList.add("hidden");
+      }
+    }
     if (wasActive && showEndedToast) {
       showToast(`Call ended · ${durationText}`);
     }
@@ -3823,15 +3837,27 @@
       }
     });
 
-    // Voice Call overlay controls
+    // Voice Call overlay controls — delegated from document so a re-render or overlay
+    // never leaves these buttons dead (tap always resolves to the closest button).
     ensureCallWaveformBars();
-    el("btn-call-minimize").addEventListener("click", () => endCoachCall());
-    el("btn-call-end").addEventListener("click", () => endCoachCall({ showEndedToast: true }));
-    el("btn-call-mute").addEventListener("click", toggleCallMute);
-    el("btn-call-orb").addEventListener("click", handleCallOrbClick);
-    el("btn-call-notes").addEventListener("click", openCallNotesSheet);
-    el("btn-call-notes-bottom").addEventListener("click", openCallNotesSheet);
-    el("btn-call-notes-close").addEventListener("click", closeCallNotesSheet);
+    document.addEventListener("click", (ev) => {
+      const target = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+      if (!target) return;
+      const id = target.id;
+      if (id === "btn-call-minimize") {
+        endCoachCall();
+      } else if (id === "btn-call-end") {
+        endCoachCall({ showEndedToast: true });
+      } else if (id === "btn-call-mute") {
+        toggleCallMute();
+      } else if (id === "btn-call-orb") {
+        handleCallOrbClick();
+      } else if (id === "btn-call-notes" || id === "btn-call-notes-bottom") {
+        openCallNotesSheet();
+      } else if (id === "btn-call-notes-close") {
+        closeCallNotesSheet();
+      }
+    });
     el("call-notes-sheet").addEventListener("click", (ev) => {
       if (ev.target === el("call-notes-sheet")) {
         closeCallNotesSheet();

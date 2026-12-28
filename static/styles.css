@@ -1870,9 +1870,11 @@ body.in-voice-call .tab-nav {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: clamp(14px, 2.5vh, 24px);
-  padding: 8px 20px 12px;
+  gap: clamp(12px, 2.2vh, 22px);
+  padding: 6px 20px 10px;
   position: relative;
+  overflow: hidden;
+  z-index: 1;
 }
 
 .call-identity {
@@ -2207,6 +2209,9 @@ body.in-voice-call .tab-nav {
   margin: 0 auto;
   padding: 10px 16px calc(22px + env(safe-area-inset-bottom, 0px));
   flex-shrink: 0;
+  position: relative;
+  z-index: 3;
+  background: var(--bg);
 }
 
 .call-ctrl-slot {
@@ -2229,6 +2234,8 @@ body.in-voice-call .tab-nav {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.1s;
 }
 
@@ -2263,6 +2270,8 @@ body.in-voice-call .tab-nav {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: opacity 0.15s, transform 0.1s;
 }
 
@@ -2599,5 +2608,74 @@ body.in-voice-call .toast {
   .call-ctrl-btn,
   .call-end-btn {
     transition: none !important;
+  }
+}
+
+/* Short viewports (laptop window / landscape phone): keep controls reachable */
+@media (max-height: 660px) {
+  .call-stage {
+    gap: 8px;
+    padding: 2px 16px 6px;
+  }
+
+  .call-avatar {
+    display: none;
+  }
+
+  .call-identity {
+    gap: 2px;
+  }
+
+  .call-customer-name {
+    font-size: 15px;
+  }
+
+  .call-orb-btn {
+    width: clamp(78px, 19vh, 108px);
+    height: clamp(78px, 19vh, 108px);
+  }
+
+  .call-orb-core svg {
+    width: 30px;
+    height: 30px;
+  }
+
+  .call-waveform {
+    height: 24px;
+  }
+
+  .call-wave-bar {
+    height: 24px;
+  }
+
+  .call-captions {
+    min-height: 0;
+    gap: 6px;
+  }
+
+  .call-caption-coach {
+    font-size: 15px;
+    line-height: 1.35;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .call-ctrl-slot {
+    gap: 3px;
+  }
+
+  .call-ctrl-btn {
+    width: 50px;
+    height: 50px;
+    margin: 2px 0;
+  }
+
+  .call-end-btn {
+    width: 56px;
+    height: 56px;
+  }
+
+  .call-controls {
+    padding: 6px 16px calc(14px + env(safe-area-inset-bottom, 0px));
   }
 }
