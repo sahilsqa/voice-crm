@@ -6,14 +6,17 @@ Sarvam's real-time STT WebSocket and forwards normalized JSON events back.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 import json
 import logging
+import math
 import re
 import struct
+import sys
 import time
 from typing import Any
 
@@ -29,10 +32,20 @@ from sarvamai.types import (
 
 from app.config import (
     get_live_stt_language,
+    get_live_stt_min_speech_ms,
     get_live_stt_model,
+    get_live_stt_prefix_padding_ms,
     get_live_stt_silence_ms,
     get_live_stt_url,
+    get_live_stt_vad_threshold,
+    get_noise_gate_enabled,
+    get_noise_gate_floor_dbfs,
+    get_noise_gate_hangover_ms,
+    get_noise_gate_margin_db,
+    get_noise_gate_min_floor_dbfs,
     get_sarvam_api_key,
+    get_turn_fast_flush_ms,
+    get_turn_max_hold_ms,
     get_turn_merge_ms,
     is_live_stt_enabled,
 )
@@ -45,6 +58,25 @@ FALLBACK_LIVE_STT_MODEL = "saaras:v3-realtime"
 KEEPALIVE_INTERVAL_S = 20.0
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_TERMINAL_PUNCT = (".", "?", "!", "…", "।")
+_CONTINUATION_PUNCT = (",", ";", ":")
+_CONTINUATION_WORDS = frozenset(
+    {
+        "and",
+        "but",
+        "so",
+        "also",
+        "then",
+        "basically",
+        "because",
+        "plus",
+        "or",
+        "um",
+        "uh",
+        "hmm",
+    }
+)
+_EDGE_PUNCT_RE = re.compile(r"^[.,!?;:…।\"'()\[\]{}\-]+|[.,!?;:…।\"'()\[\]{}\-]+$")
 
 
 class LiveSTTUnavailableError(Exception):
@@ -84,6 +116,230 @@ def split_sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE_SPLIT_RE.split(cleaned) if part.strip()]
 
 
+def _word_count(text: str) -> int:
+    cleaned = (text or "").strip()
+    return len(cleaned.split()) if cleaned else 0
+
+
+def is_complete_utterance(text: str) -> bool:
+    """Return True if pending final text looks like a complete turn (fast flush)."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    if cleaned.endswith(_CONTINUATION_PUNCT):
+        return False
+    words = cleaned.split()
+    last_word = _EDGE_PUNCT_RE.sub("", words[-1]).lower()
+    if last_word in _CONTINUATION_WORDS:
+        return False
+    if cleaned.endswith(_TERMINAL_PUNCT):
+        return True
+    return len(words) >= 6
+
+
+def compute_flush_delay_ms(
+    text: str,
+    *,
+    fast_flush_ms: int | None = None,
+    merge_ms: int | None = None,
+) -> int:
+    """Choose fast flush or normal merge delay (ms) based on pending text completeness."""
+    fast_ms = get_turn_fast_flush_ms() if fast_flush_ms is None else max(0, int(fast_flush_ms))
+    normal_ms = get_turn_merge_ms() if merge_ms is None else max(0, int(merge_ms))
+    if is_complete_utterance(text):
+        return min(fast_ms, normal_ms)
+    return normal_ms
+
+
+class TurnAggregator:
+    """Bounded turn-end aggregator that merges consecutive finals with smart flush delays."""
+
+    def __init__(
+        self,
+        *,
+        fast_flush_ms: int | None = None,
+        merge_ms: int | None = None,
+        max_hold_ms: int | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._fast_flush_ms = fast_flush_ms
+        self._merge_ms = merge_ms
+        self._max_hold_ms = max_hold_ms
+        self._clock: Callable[[], float] = clock or time.monotonic
+
+        self.pending_text: str = ""
+        self.pending_first_at: float | None = None
+        self.flush_deadline: float | None = None
+        self._deferred_words: int = 0
+
+    @property
+    def fast_flush_ms(self) -> int:
+        if self._fast_flush_ms is None:
+            return get_turn_fast_flush_ms()
+        return max(0, int(self._fast_flush_ms))
+
+    @property
+    def merge_ms(self) -> int:
+        if self._merge_ms is None:
+            return get_turn_merge_ms()
+        return max(0, int(self._merge_ms))
+
+    @property
+    def max_hold_ms(self) -> int:
+        if self._max_hold_ms is None:
+            return get_turn_max_hold_ms()
+        return max(0, int(self._max_hold_ms))
+
+    def _schedule_from(self, now: float) -> float:
+        desired_ms = compute_flush_delay_ms(
+            self.pending_text,
+            fast_flush_ms=self.fast_flush_ms,
+            merge_ms=self.merge_ms,
+        )
+        desired_s = desired_ms / 1000.0
+        first_at = self.pending_first_at if self.pending_first_at is not None else now
+        max_hold_s = self.max_hold_ms / 1000.0
+        remaining_s = max(0.0, (first_at + max_hold_s) - now)
+        delay_s = min(desired_s, remaining_s)
+        self.flush_deadline = now + delay_s
+        return delay_s
+
+    def on_final(self, text: str) -> float | None:
+        """Buffer a transcript.final (merging with any pending text) and return flush delay (s)."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return None
+        now = self._clock()
+        if self.pending_text:
+            self.pending_text = f"{self.pending_text} {cleaned}"
+        else:
+            self.pending_text = cleaned
+            self.pending_first_at = now
+        self._deferred_words = _word_count(self.pending_text)
+        return self._schedule_from(now)
+
+    def on_partial(self, text: str) -> float | None:
+        """Defer pending flush ONLY if partial adds real new words beyond pending/seen text."""
+        if not self.pending_text:
+            return None
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return None
+        wc = _word_count(cleaned)
+        threshold_wc = max(_word_count(self.pending_text), self._deferred_words)
+        if wc <= threshold_wc:
+            return None
+        self._deferred_words = wc
+        now = self._clock()
+        return self._schedule_from(now)
+
+    def on_speech_start(self) -> float | None:
+        """Speech start alone carries no new words, so never defer a pending flush."""
+        return None
+
+    def is_due(self, now: float | None = None) -> bool:
+        if not self.pending_text or self.flush_deadline is None:
+            return False
+        ts = self._clock() if now is None else float(now)
+        return ts + 1e-9 >= self.flush_deadline
+
+    def pop_pending(self) -> str:
+        """Immediately return pending text (if any) and clear aggregator state."""
+        text = self.pending_text.strip()
+        self.pending_text = ""
+        self.pending_first_at = None
+        self.flush_deadline = None
+        self._deferred_words = 0
+        return text
+
+    def flush_if_due(self, now: float | None = None) -> str | None:
+        if self.is_due(now):
+            return self.pop_pending()
+        return None
+
+
+def pcm16_dbfs(chunk: bytes) -> float:
+    """Compute RMS level in dBFS for little-endian 16-bit signed PCM mono audio."""
+    even_len = len(chunk) - (len(chunk) % 2)
+    if even_len <= 0:
+        return -100.0
+    samples = array.array("h")
+    samples.frombytes(chunk[:even_len])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    sum_sq = sum(s * s for s in samples)
+    if sum_sq <= 0:
+        return -100.0
+    rms = math.sqrt(sum_sq / len(samples))
+    return 20.0 * math.log10(rms / 32768.0)
+
+
+class NoiseGate:
+    """Adaptive RMS/dBFS noise gate for 16 kHz mono Int16 PCM chunks."""
+
+    def __init__(
+        self,
+        *,
+        enabled: bool | int | None = None,
+        floor_dbfs: float | None = None,
+        min_floor_dbfs: float | None = None,
+        margin_db: float | None = None,
+        hangover_ms: int | None = None,
+        ema_alpha: float = 0.05,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.enabled: bool = (
+            get_noise_gate_enabled() if enabled is None else bool(enabled)
+        )
+        self.min_floor_dbfs: float = (
+            get_noise_gate_min_floor_dbfs()
+            if min_floor_dbfs is None
+            else float(min_floor_dbfs)
+        )
+        init_floor = (
+            get_noise_gate_floor_dbfs()
+            if floor_dbfs is None
+            else float(floor_dbfs)
+        )
+        self.floor_dbfs: float = max(self.min_floor_dbfs, init_floor)
+        self.margin_db: float = (
+            get_noise_gate_margin_db() if margin_db is None else float(margin_db)
+        )
+        self.hangover_ms: int = (
+            get_noise_gate_hangover_ms()
+            if hangover_ms is None
+            else max(0, int(hangover_ms))
+        )
+        self.ema_alpha: float = max(0.0, min(1.0, float(ema_alpha)))
+        self._clock: Callable[[], float] = clock or time.monotonic
+        self.last_speech_at: float | None = None
+
+    @property
+    def threshold_dbfs(self) -> float:
+        return self.floor_dbfs + self.margin_db
+
+    def process(self, chunk: bytes, *, now: float | None = None) -> bytes:
+        """Pass speech/hangover chunks unchanged; zero out room-noise chunks of equal length."""
+        if not self.enabled or not chunk:
+            return chunk
+        ts = self._clock() if now is None else float(now)
+        frame_dbfs = pcm16_dbfs(chunk)
+        threshold = self.floor_dbfs + self.margin_db
+        if frame_dbfs >= threshold:
+            self.last_speech_at = ts
+            return chunk
+
+        updated_floor = (1.0 - self.ema_alpha) * self.floor_dbfs + self.ema_alpha * frame_dbfs
+        self.floor_dbfs = max(self.min_floor_dbfs, updated_floor)
+
+        if (
+            self.last_speech_at is not None
+            and (ts - self.last_speech_at) * 1000.0 <= self.hangover_ms + 1e-6
+        ):
+            return chunk
+        return bytes(len(chunk))
+
+
 def _environment_for_url(url: str) -> SarvamAIEnvironment:
     cleaned = (url or DEFAULT_LIVE_STT_URL).strip()
     suffix = "/speech-to-text-realtime/ws"
@@ -107,6 +363,9 @@ async def open_sarvam_realtime_ws(
     language_code: str | None = None,
     model: str | None = None,
     silence_duration_ms: int | None = None,
+    threshold: str | float | None = None,
+    min_speech_duration_ms: str | int | None = None,
+    prefix_padding_ms: str | int | None = None,
     url: str | None = None,
 ) -> AsyncIterator[Any]:
     """Open an authenticated Sarvam Realtime STT WebSocket connection via the SDK."""
@@ -123,6 +382,19 @@ async def open_sarvam_realtime_ws(
         if silence_duration_ms is None
         else int(silence_duration_ms)
     )
+    vad_threshold = (
+        get_live_stt_vad_threshold() if threshold is None else str(threshold)
+    )
+    min_speech_ms = (
+        get_live_stt_min_speech_ms()
+        if min_speech_duration_ms is None
+        else str(max(0, int(min_speech_duration_ms)))
+    )
+    prefix_pad_ms = (
+        get_live_stt_prefix_padding_ms()
+        if prefix_padding_ms is None
+        else str(max(0, int(prefix_padding_ms)))
+    )
     target_url = (url or get_live_stt_url()).strip() or DEFAULT_LIVE_STT_URL
 
     env = _environment_for_url(target_url)
@@ -135,6 +407,9 @@ async def open_sarvam_realtime_ws(
         "endpointing": "vad",
         "encoding": "linear16",
         "sample_rate": "16000",
+        "threshold": vad_threshold,
+        "min_speech_duration_ms": min_speech_ms,
+        "prefix_padding_ms": prefix_pad_ms,
         "silence_duration_ms": str(silence_ms),
     }
 
@@ -219,12 +494,12 @@ async def relay_websocket(
     try:
         async with open_sarvam_realtime_ws(language_code=language_code) as upstream:
             upstream_ended_cleanly = False
-            pending_final_text = ""
-            pending_final_at: float | None = None
+            aggregator = TurnAggregator()
+            noise_gate = NoiseGate()
             merge_timer_task: asyncio.Task[None] | None = None
 
             async def flush_pending_final(*, cancel_timer: bool = True) -> None:
-                nonlocal pending_final_text, pending_final_at, merge_timer_task
+                nonlocal merge_timer_task
                 if (
                     cancel_timer
                     and merge_timer_task is not None
@@ -235,9 +510,7 @@ async def relay_websocket(
                         await merge_timer_task
                 if cancel_timer or (merge_timer_task is not None and merge_timer_task.done()):
                     merge_timer_task = None
-                text_to_send = pending_final_text.strip()
-                pending_final_text = ""
-                pending_final_at = None
+                text_to_send = aggregator.pop_pending()
                 if text_to_send and not client_disconnected.is_set():
                     elapsed_ms = int((time.monotonic() - started_at) * 1000)
                     await _safe_send_json(
@@ -253,15 +526,14 @@ async def relay_websocket(
                 except asyncio.CancelledError:
                     raise
 
-            def schedule_merge_flush() -> None:
+            def schedule_merge_flush(delay_s: float) -> None:
                 nonlocal merge_timer_task
                 if merge_timer_task is not None and not merge_timer_task.done():
                     merge_timer_task.cancel()
-                delay_s = get_turn_merge_ms() / 1000.0
                 merge_timer_task = asyncio.create_task(_debounce_fire(delay_s))
 
             async def upstream_to_client() -> None:
-                nonlocal upstream_ended_cleanly, pending_final_text, pending_final_at
+                nonlocal upstream_ended_cleanly
                 try:
                     async for raw_ev in upstream:
                         if client_disconnected.is_set():
@@ -275,9 +547,9 @@ async def relay_websocket(
                         if etype == "session.begin":
                             await _safe_send_json(ws_client, {"type": "ready"})
                         elif etype == "vad.speech_start":
-                            if pending_final_text:
-                                # Rep started speaking again before debounce expired — defer flush
-                                schedule_merge_flush()
+                            delay_s = aggregator.on_speech_start()
+                            if delay_s is not None:
+                                schedule_merge_flush(delay_s)
                             await _safe_send_json(
                                 ws_client,
                                 {"type": "speech_start", "at": elapsed_ms},
@@ -287,9 +559,9 @@ async def relay_websocket(
                         elif etype == "transcript.partial":
                             text = str(ev.get("text") or "").strip()
                             if text:
-                                if pending_final_text:
-                                    # Still actively speaking — keep deferring pending merge flush
-                                    schedule_merge_flush()
+                                delay_s = aggregator.on_partial(text)
+                                if delay_s is not None:
+                                    schedule_merge_flush(delay_s)
                                 await _safe_send_json(
                                     ws_client,
                                     {"type": "partial", "text": text},
@@ -297,12 +569,9 @@ async def relay_websocket(
                         elif etype == "transcript.final":
                             text = str(ev.get("text") or "").strip()
                             if text:
-                                if pending_final_text:
-                                    pending_final_text = f"{pending_final_text} {text}"
-                                else:
-                                    pending_final_text = text
-                                pending_final_at = time.monotonic()
-                                schedule_merge_flush()
+                                delay_s = aggregator.on_final(text)
+                                if delay_s is not None:
+                                    schedule_merge_flush(delay_s)
                         elif etype in ("session.end", "end"):
                             upstream_ended_cleanly = True
                             await flush_pending_final()
@@ -363,7 +632,8 @@ async def relay_websocket(
                         if chunk:
                             if client_ended.is_set():
                                 continue
-                            b64 = base64.b64encode(chunk).decode("ascii")
+                            gated_chunk = noise_gate.process(chunk)
+                            b64 = base64.b64encode(gated_chunk).decode("ascii")
                             await upstream.send_realtime_audio_input(
                                 RealtimeAudioInput(audio=b64)
                             )

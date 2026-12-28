@@ -5,6 +5,7 @@ All environment lookups go through this module. Secret values are never logged.
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -89,14 +90,121 @@ def get_live_stt_silence_ms() -> int:
         return 450
 
 
-def get_turn_merge_ms() -> int:
-    """Debounce window (ms) for merging consecutive Sarvam transcript.final events."""
-    raw = os.environ.get("TURN_MERGE_MS", "1500").strip()
+def get_live_stt_vad_threshold() -> str:
+    """Sarvam Realtime VAD speech threshold in [0.0, 1.0] (wire string)."""
+    raw = os.environ.get("LIVE_STT_VAD_THRESHOLD", "0.55").strip()
+    try:
+        val = float(raw)
+        if not math.isfinite(val):
+            return "0.55"
+        clamped = max(0.0, min(1.0, val))
+        return str(clamped)
+    except ValueError:
+        return "0.55"
+
+
+def get_live_stt_min_speech_ms() -> str:
+    """Sarvam Realtime VAD minimum speech duration in ms (>= 0, wire string)."""
+    raw = os.environ.get("LIVE_STT_MIN_SPEECH_MS", "350").strip()
     try:
         val = int(raw)
-        return val if val >= 0 else 1500
+        return str(max(0, val))
     except ValueError:
-        return 1500
+        return "350"
+
+
+def get_live_stt_prefix_padding_ms() -> str:
+    """Sarvam Realtime VAD prefix padding in ms (>= 0, wire string)."""
+    raw = os.environ.get("LIVE_STT_PREFIX_PADDING_MS", "300").strip()
+    try:
+        val = int(raw)
+        return str(max(0, val))
+    except ValueError:
+        return "300"
+
+
+def get_turn_merge_ms() -> int:
+    """Normal merge window (ms) for possibly continuing Sarvam transcript.final events."""
+    raw = os.environ.get("TURN_MERGE_MS", "900").strip()
+    try:
+        val = int(raw)
+        return val if val >= 0 else 900
+    except ValueError:
+        return 900
+
+
+def get_turn_fast_flush_ms() -> int:
+    """Fast flush delay (ms) when merged pending final text looks complete."""
+    raw = os.environ.get("TURN_FAST_FLUSH_MS", "250").strip()
+    try:
+        val = int(raw)
+        return val if val >= 0 else 250
+    except ValueError:
+        return 250
+
+
+def get_turn_max_hold_ms() -> int:
+    """Hard cap (ms) on how long the oldest buffered final may be held before flushing."""
+    raw = os.environ.get("TURN_MAX_HOLD_MS", "2200").strip()
+    try:
+        val = int(raw)
+        return val if val >= 0 else 2200
+    except ValueError:
+        return 2200
+
+
+def get_noise_gate_enabled() -> bool:
+    """Whether the server-side PCM noise gate is active on /ws/stt (default enabled)."""
+    raw = os.environ.get("NOISE_GATE_ENABLED", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return True
+
+
+def get_noise_gate_floor_dbfs() -> float:
+    """Initial adaptive noise floor in dBFS (default -50.0)."""
+    raw = os.environ.get("NOISE_GATE_FLOOR_DBFS", "-50").strip()
+    try:
+        val = float(raw)
+        if not math.isfinite(val):
+            return -50.0
+        return max(-120.0, min(0.0, val))
+    except ValueError:
+        return -50.0
+
+
+def get_noise_gate_min_floor_dbfs() -> float:
+    """Minimum clamped adaptive noise floor in dBFS (default -70.0)."""
+    raw = os.environ.get("NOISE_GATE_MIN_FLOOR_DBFS", "-70").strip()
+    try:
+        val = float(raw)
+        if not math.isfinite(val):
+            return -70.0
+        return max(-120.0, min(0.0, val))
+    except ValueError:
+        return -70.0
+
+
+def get_noise_gate_margin_db() -> float:
+    """Margin (dB) above the adaptive noise floor required to classify a frame as speech."""
+    raw = os.environ.get("NOISE_GATE_MARGIN_DB", "8").strip()
+    try:
+        val = float(raw)
+        if not math.isfinite(val):
+            return 8.0
+        return max(0.0, val)
+    except ValueError:
+        return 8.0
+
+
+def get_noise_gate_hangover_ms() -> int:
+    """Hangover duration (ms) to keep passing audio after the last speech frame."""
+    raw = os.environ.get("NOISE_GATE_HANGOVER_MS", "500").strip()
+    try:
+        val = int(raw)
+        return val if val >= 0 else 500
+    except ValueError:
+        return 500
 
 
 def get_live_stt_language() -> str:

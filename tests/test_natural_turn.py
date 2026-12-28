@@ -38,13 +38,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 def test_turn_merge_ms_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TURN_MERGE_MS", raising=False)
-    assert config.get_turn_merge_ms() == 1500
+    assert config.get_turn_merge_ms() == 900
 
     monkeypatch.setenv("TURN_MERGE_MS", "250")
     assert config.get_turn_merge_ms() == 250
 
     monkeypatch.setenv("TURN_MERGE_MS", "invalid")
-    assert config.get_turn_merge_ms() == 1500
+    assert config.get_turn_merge_ms() == 900
 
 
 def test_is_continuing_heuristic_cases() -> None:

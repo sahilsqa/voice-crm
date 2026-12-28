@@ -1953,12 +1953,6 @@
         if (cv.muted) return;
         const finalText = String(msg.text || "").trim();
         if (!finalText) return;
-        // Guard against unmerged final arriving while partials are still streaming (< 400 ms)
-        if (cv.lastPartialAt && Date.now() - cv.lastPartialAt < 400) {
-          cv.lastRepCaption = finalText;
-          syncCallCaptions();
-          return;
-        }
         clearPendingBargeIn();
         cv.lastRepCaption = finalText;
         syncCallCaptions();
