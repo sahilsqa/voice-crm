@@ -71,6 +71,36 @@ def get_stt_language() -> str:
     return os.environ.get("STT_LANGUAGE", "en-IN").strip() or "en-IN"
 
 
+def get_live_stt_url() -> str:
+    default_url = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
+    return os.environ.get("LIVE_STT_URL", default_url).strip() or default_url
+
+
+def get_live_stt_model() -> str:
+    return os.environ.get("LIVE_STT_MODEL", "saaras:v4").strip() or "saaras:v4"
+
+
+def get_live_stt_silence_ms() -> int:
+    raw = os.environ.get("LIVE_STT_SILENCE_MS", "450").strip()
+    try:
+        val = int(raw)
+        return val if val > 0 else 450
+    except ValueError:
+        return 450
+
+
+def get_live_stt_language() -> str:
+    raw = os.environ.get("LIVE_STT_LANGUAGE", "").strip()
+    return raw or get_stt_language()
+
+
+def is_live_stt_enabled() -> bool:
+    raw = os.environ.get("LIVE_STT_ENABLED", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return bool(get_sarvam_api_key())
+
+
 def get_tts_model() -> str:
     return os.environ.get("TTS_MODEL", "bulbul:v4-flash").strip() or "bulbul:v4-flash"
 
@@ -145,10 +175,12 @@ def detect_engines() -> dict[str, str]:
         stt_engine = "none"
 
     tts_engine = "sarvam-bulbul" if has_sarvam else "none"
+    live_stt_engine = "sarvam-realtime" if is_live_stt_enabled() else "none"
 
     return {
         "llm": llm_engine,
         "stt": stt_engine,
+        "live_stt": live_stt_engine,
         "tts": tts_engine,
         "enrich": "apollo" if has_apollo else "mock-apollo",
     }

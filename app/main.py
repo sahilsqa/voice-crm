@@ -12,11 +12,11 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import coach, crm, llm, planner, predict, prep, stt, tts
+from app import coach, crm, live_stt, llm, planner, predict, prep, stt, tts
 from app.config import BASE_DIR, detect_engines, get_db_path, get_port
 from app.db import get_conn, init_db, row_to_dict
 from app.models import (
@@ -122,6 +122,14 @@ async def voice_to_plan(
 
     plan = planner.build_plan(transcript=transcript, rep=rep)
     return {"transcript": transcript, "plan": plan}
+
+
+@app.websocket("/ws/stt")
+async def websocket_stt(
+    websocket: WebSocket,
+    lang: str | None = Query(default=None),
+) -> None:
+    await live_stt.relay_websocket(websocket, language_code=lang)
 
 
 @app.post("/api/tts")

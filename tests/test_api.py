@@ -51,6 +51,7 @@ def test_health_and_customer_search(client: TestClient) -> None:
     assert body["engines"] == {
         "llm": "local",
         "stt": "none",
+        "live_stt": "none",
         "tts": "none",
         "enrich": "mock-apollo",
     }

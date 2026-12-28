@@ -59,8 +59,13 @@ All configuration is read through `app/config.py` (see `.env.example`):
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3012` | HTTP listen port |
-| `SARVAM_API_KEY` | *(unset)* | Enables **Sarvam Saaras v4** STT (`sarvam-saaras`) and **Sarvam Bulbul v4 Flash** TTS (`sarvam-bulbul`) for hands-free Coach voice conversations and `/api/voice` |
+| `SARVAM_API_KEY` | *(unset)* | Enables **Sarvam Saaras v4** STT (`sarvam-saaras`), **Sarvam Realtime** live streaming STT (`sarvam-realtime`), and **Sarvam Bulbul v4 Flash** TTS (`sarvam-bulbul`) for hands-free Coach voice calls and `/api/voice` |
 | `STT_LANGUAGE` | `en-IN` | Sarvam STT language code (`en-IN`, `hi-IN`, or `unknown` for auto-detect) |
+| `LIVE_STT_URL` | `wss://api.sarvam.ai/speech-to-text-realtime/ws` | Sarvam Realtime STT WebSocket endpoint used by `/ws/stt` |
+| `LIVE_STT_MODEL` | `saaras:v4` | Sarvam Realtime STT model (falls back to `saaras:v3-realtime` if rejected) |
+| `LIVE_STT_SILENCE_MS` | `450` | Server-side VAD silence duration (ms) for end-of-turn detection |
+| `LIVE_STT_LANGUAGE` | `STT_LANGUAGE` (`en-IN`) | Language code for live streaming STT (`en-IN`, `hi-IN`, `auto`, etc.) |
+| `LIVE_STT_ENABLED` | derived from `SARVAM_API_KEY` | Set to `0`/`false` to explicitly disable live WS mode and force upload fallback |
 | `TTS_MODEL` | `bulbul:v4-flash` | Sarvam TTS model name |
 | `TTS_SPEAKER` | `simran_en_customer` | Sarvam TTS voice speaker name |
 | `TTS_LANGUAGE` | `en-IN` | Sarvam TTS language code |
@@ -80,6 +85,7 @@ All configuration is read through `app/config.py` (see `.env.example`):
 
 - `llm`: detected provider (`deepseek`, `openai`, `groq`, `openrouter`, `together`, `fireworks`, `ollama`, `fallback`) or `local`
 - `stt`: `sarvam-saaras` when `SARVAM_API_KEY` is set, else `groq-whisper` / `openai-whisper` / `whisper` when `STT_API_KEY` is set, else `none`
+- `live_stt`: `sarvam-realtime` when `SARVAM_API_KEY` is set (and `LIVE_STT_ENABLED` is not disabled), else `none`
 - `tts`: `sarvam-bulbul` when `SARVAM_API_KEY` is set, else `none`
 - `enrich`: `apollo` when `APOLLO_API_KEY` is set, else `mock-apollo`
 
@@ -178,11 +184,14 @@ The **Coach** tab supports hands-free, multi-turn voice calls powered by **Sarva
   - **End call** (`#btn-call-end`): Red phone-down button that stops recording/playback/timers, aborts any in-flight turn, closes the call overlay, shows a `Call ended · mm:ss` toast, and returns to the session view.
   - **Orb tap (barge-in)**: Tap the orb while **Speaking…** to interrupt playback immediately and start listening, or tap while **Listening…** to send right away.
   - **Session notes sheet** (`#call-notes-sheet`): Opened from the top-right **Notes** pill or the bottom-right **Notes** button without leaving the call; shows the live win-chance bar, all four insight accordions (*Deal gaps*, *Best time to call*, *What to say*, *Why this score*), and working **Book meeting** and **Save note** actions.
-- **What happens each turn**:
-  1. **Listening…** — The browser records your voice and monitors audio levels with WebAudio VAD (detects speech above RMS `0.02`, stops after `800 ms` of silence, with a `25 s` safety cap).
-  2. **Thinking…** — Audio is posted to `POST /api/coach/{session_id}/voice?speak=false` (fast path: skips blocking TTS so the transcript, coach reply, and captions return immediately after STT + LLM), transcribed with Sarvam Saaras v4 (recordings over 30 s are automatically chunked into 25 s mono 16 kHz WAV segments via `ffmpeg`), and passed through `coach.reply` for slot extraction and live conversion scoring.
-  3. **Speaking…** — Captions, the underlying chat thread, and the Session notes sheet update immediately while the browser streams MP3 speech from `GET /api/tts/stream?text=...` (Sarvam Bulbul v4 Flash streaming endpoint), driving the waveform and orb rings as soon as playback starts; `200 ms` after playback finishes the call automatically resumes listening (unless muted). If TTS is unavailable, the reply still appears in the session and the call returns cleanly to text.
-- **Streaming TTS & fast path**: The call UI uses `POST /api/coach/{session_id}/voice?speak=false` to display the reply caption as soon as STT + LLM finish, then streams audio via `GET /api/tts/stream` (`audio/mpeg`) so playback begins as chunks arrive instead of waiting for full MP3 synthesis.
+- **What happens each turn (live streaming WS mode — default when `SARVAM_API_KEY` is set)**:
+  1. **Connecting… → Listening…** — On call start, the browser opens 16 kHz mono mic capture (`AudioWorkletNode` with `ScriptProcessorNode` fallback), converts Float32 frames to Int16 PCM, and streams ~160 ms binary chunks over a persistent WebSocket to `WS /ws/stt`. The FastAPI bridge (`app/live_stt.py`, backed by `sarvamai` `AsyncSarvamAI`) relays audio to Sarvam Realtime STT (`saaras:v4`, `stream_type=fast`, `endpointing=vad`, `silence_duration_ms=450`) and streams `{ready, speech_start, partial, final, error}` events back.
+  2. **Live partials & barge-in** — As you speak, `partial` events update the `YOU` caption in real time; `speech_start` immediately interrupts any queued coach TTS audio (barge-in).
+  3. **Thinking…** — When Sarvam's server-side VAD emits `final`, the rep caption freezes and the browser immediately posts `{message}` to `POST /api/coach/{session_id}/reply` (skipping audio upload and REST STT round-trip).
+  4. **Speaking… (sentence-streamed TTS)** — The full coach reply appears immediately in captions, chat, and Session notes while the browser splits the reply into sentences and plays each via `GET /api/tts/stream?text=...`, preloading the next sentence while the current one plays and driving the waveform/orb from WebAudio `AnalyserNode`. `150 ms` after the final sentence ends, status returns to `Listening…` on the same persistent WebSocket.
+  5. **Mute & End** — Muting stops sending PCM chunks while keeping the WebSocket and mic stream open (`Muted`); End closes the WebSocket, stops mic tracks/AudioContext/TTS, and shows `Call ended · mm:ss`.
+- **Upload fallback mode**: If `SARVAM_API_KEY` is unset, `LIVE_STT_ENABLED=0`, or `/ws/stt` fails to connect or errors, the call screen shows *"Live mode unavailable — using upload mode"* and automatically falls back to the MediaRecorder + WebAudio VAD loop (`POST /api/coach/{session_id}/voice?speak=false` + sentence-streamed `GET /api/tts/stream`).
+- **End-to-end live check**: With the server running and `SARVAM_API_KEY` configured, run `python scripts/live_check.py` to stream sample audio through `/ws/stt` and print `ready`, `speech_start`, `first_partial`, `audio_end`, and `final` timestamps.
 - **Estimated Sarvam API costs**: STT **₹0.49/min** (`saaras:v4`) + TTS **₹2 / 1,000 chars** (`bulbul:v4-flash`).
 
 ---
@@ -195,7 +204,8 @@ The **Coach** tab supports hands-free, multi-turn voice calls powered by **Sarva
 | `POST` | `/api/coach/start` | Start a session (`{customer_id?, rep?}`) and return full session payload |
 | `GET` | `/api/coach/{session_id}` | Fetch persisted session state |
 | `POST` | `/api/coach/{session_id}/reply` | Send rep message (`{message}`), extract slot updates, re-score conversion, and get coach reply |
-| `POST` | `/api/coach/{session_id}/voice` | Multipart voice turn (`audio`, optional `rep`, optional `?speak=false` to skip TTS): transcribe → coach reply → optional TTS MP3 (`transcript`, `session`, `audio_b64`, `mime`) |
+| `POST` | `/api/coach/{session_id}/voice` | Multipart voice turn (`audio`, optional `rep`, optional `?speak=false` to skip TTS): transcribe → coach reply → optional TTS MP3 (`transcript`, `session`, `audio_b64`, `mime`) — used as upload fallback |
+| `WS` | `/ws/stt` | Real-time streaming STT WebSocket: accepts binary 16 kHz mono PCM16 chunks and emits `{ready, speech_start, partial, final, error}` JSON events via Sarvam Realtime |
 | `POST` | `/api/coach/{session_id}/schedule` | Book a meeting (`{start, title?, attendees?}`) into `events` & `activities` |
 | `POST` | `/api/coach/{session_id}/save-note` | Persist the session's private notes into CRM `notes` |
 | `POST` | `/api/tts` | Standalone text-to-speech (`{text, language?}`) returning `{audio_b64, mime}` (`501` if `SARVAM_API_KEY` is unset) |

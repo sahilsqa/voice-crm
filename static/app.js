@@ -64,6 +64,10 @@
       active: false,
       phase: "idle", // idle | connecting | listening | thinking | speaking | muted
       muted: false,
+      liveMode: false,
+      ws: null,
+      wsReady: false,
+      wsClosingIntentionally: false,
       notesOpen: false,
       notesOpenAccordion: null,
       callStartedAt: null,
@@ -73,6 +77,14 @@
       stream: null,
       mediaRecorder: null,
       audioCtx: null,
+      micSource: null,
+      micAnalyser: null,
+      workletNode: null,
+      workletUrl: null,
+      scriptNode: null,
+      silentGain: null,
+      pcmBuffer: [],
+      pcmBufferedSamples: 0,
       analyser: null,
       playbackAudioCtx: null,
       playbackSource: null,
@@ -83,8 +95,10 @@
       maxTimerId: null,
       resumeTimerId: null,
       audioEl: null,
+      preloadedAudio: null,
       abortController: null,
       turnToken: 0,
+      callToken: 0,
     },
 
     // Pipeline tab state
@@ -1182,6 +1196,135 @@
     if (sheet) sheet.classList.add("hidden");
   }
 
+  const LIVE_STT_TARGET_RATE = 16000;
+  const LIVE_STT_CHUNK_SAMPLES = 2560; // 160 ms @ 16 kHz mono
+
+  const PCM_WORKLET_SOURCE = `
+    class GroundVoicePcmProcessor extends AudioWorkletProcessor {
+      process(inputs) {
+        const input = inputs && inputs[0];
+        if (input && input[0] && input[0].length) {
+          this.port.postMessage(new Float32Array(input[0]));
+        }
+        return true;
+      }
+    }
+    registerProcessor("gv-pcm-processor", GroundVoicePcmProcessor);
+  `;
+
+  function downsampleFloat32(input, inRate, outRate) {
+    if (!input || !input.length) return new Float32Array(0);
+    if (!inRate || inRate === outRate) return input;
+    const ratio = inRate / outRate;
+    const outLen = Math.max(1, Math.floor(input.length / ratio));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i += 1) {
+      const srcIdx = i * ratio;
+      const idx0 = Math.floor(srcIdx);
+      const idx1 = Math.min(idx0 + 1, input.length - 1);
+      const frac = srcIdx - idx0;
+      out[i] = input[idx0] * (1 - frac) + input[idx1] * frac;
+    }
+    return out;
+  }
+
+  function float32ToInt16Pcm(float32Array) {
+    const len = float32Array.length;
+    const out = new Int16Array(len);
+    for (let i = 0; i < len; i += 1) {
+      const s = Math.max(-1, Math.min(1, float32Array[i]));
+      out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+    }
+    return out;
+  }
+
+  function splitSentences(text) {
+    const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return [];
+    return cleaned
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  function buildTtsStreamUrl(sentence, idx) {
+    return (
+      "/api/tts/stream?text=" +
+      encodeURIComponent(sentence) +
+      "&t=" +
+      Date.now() +
+      "_" +
+      idx
+    );
+  }
+
+  function cleanupAudioElement(audio) {
+    if (!audio) return;
+    try {
+      audio.onplaying = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    } catch (_e) {
+      // ignore audio cleanup errors
+    }
+  }
+
+  function disconnectPlaybackAnalyser() {
+    const cv = state.coachVoice;
+    if (cv.playbackSource) {
+      try {
+        cv.playbackSource.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      cv.playbackSource = null;
+    }
+    if (cv.playbackAnalyser) {
+      try {
+        cv.playbackAnalyser.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      if (cv.analyser === cv.playbackAnalyser) {
+        cv.analyser = null;
+      }
+      cv.playbackAnalyser = null;
+    }
+  }
+
+  function closeLiveSttSocket() {
+    const cv = state.coachVoice;
+    const ws = cv.ws;
+    cv.ws = null;
+    cv.wsReady = false;
+    cv.pcmBuffer = [];
+    cv.pcmBufferedSamples = 0;
+    if (!ws) return;
+    cv.wsClosingIntentionally = true;
+    try {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "end" }));
+        } catch (_e) {
+          // ignore send errors on close
+        }
+      }
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close(1000, "call ended");
+      }
+    } catch (_e) {
+      // ignore ws close errors
+    }
+    cv.wsClosingIntentionally = false;
+  }
+
   function cleanupCoachVoiceMedia() {
     const cv = state.coachVoice;
     if (cv.vadTimerId) {
@@ -1192,9 +1335,64 @@
       clearTimeout(cv.maxTimerId);
       cv.maxTimerId = null;
     }
+    if (cv.workletNode) {
+      try {
+        cv.workletNode.port.onmessage = null;
+        cv.workletNode.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      cv.workletNode = null;
+    }
+    if (cv.workletUrl) {
+      try {
+        URL.revokeObjectURL(cv.workletUrl);
+      } catch (_e) {
+        // ignore revoke errors
+      }
+      cv.workletUrl = null;
+    }
+    if (cv.scriptNode) {
+      try {
+        cv.scriptNode.onaudioprocess = null;
+        cv.scriptNode.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      cv.scriptNode = null;
+    }
+    if (cv.silentGain) {
+      try {
+        cv.silentGain.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      cv.silentGain = null;
+    }
+    if (cv.micSource) {
+      try {
+        cv.micSource.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      cv.micSource = null;
+    }
+    if (cv.micAnalyser) {
+      try {
+        cv.micAnalyser.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      if (cv.analyser === cv.micAnalyser) {
+        cv.analyser = null;
+      }
+      cv.micAnalyser = null;
+    }
     if (cv.analyser && cv.analyser !== cv.playbackAnalyser) {
       cv.analyser = null;
     }
+    cv.pcmBuffer = [];
+    cv.pcmBufferedSamples = 0;
     if (cv.audioCtx) {
       try {
         cv.audioCtx.close();
@@ -1219,50 +1417,30 @@
       clearTimeout(cv.resumeTimerId);
       cv.resumeTimerId = null;
     }
-    if (cv.playbackSource) {
-      try {
-        cv.playbackSource.disconnect();
-      } catch (_e) {
-        // ignore disconnect errors
-      }
-      cv.playbackSource = null;
-    }
-    if (cv.playbackAnalyser) {
-      try {
-        cv.playbackAnalyser.disconnect();
-      } catch (_e) {
-        // ignore disconnect errors
-      }
-      if (cv.analyser === cv.playbackAnalyser) {
-        cv.analyser = null;
-      }
-      cv.playbackAnalyser = null;
-    }
+    disconnectPlaybackAnalyser();
     if (cv.audioEl) {
-      try {
-        cv.audioEl.onplaying = null;
-        cv.audioEl.onended = null;
-        cv.audioEl.onerror = null;
-        cv.audioEl.pause();
-        cv.audioEl.removeAttribute("src");
-        cv.audioEl.load();
-      } catch (_e) {
-        // ignore audio stop errors
-      }
+      cleanupAudioElement(cv.audioEl);
       cv.audioEl = null;
+    }
+    if (cv.preloadedAudio) {
+      cleanupAudioElement(cv.preloadedAudio);
+      cv.preloadedAudio = null;
     }
   }
 
   function stopCoachVoice() {
     const cv = state.coachVoice;
     cv.turnToken += 1;
+    cv.callToken += 1;
     cv.active = false;
+    cv.liveMode = false;
     cv.phase = "idle";
     cv.muted = false;
     cv.waveFallback = false;
 
     stopCallTimer();
     closeCallNotesSheet();
+    closeLiveSttSocket();
 
     if (cv.abortController) {
       try {
@@ -1305,6 +1483,7 @@
     closeScheduleSheet();
     closeCallNotesSheet();
 
+    const callToken = ++cv.callToken;
     cv.active = true;
     cv.muted = false;
     cv.phase = "connecting";
@@ -1316,7 +1495,15 @@
     startCallTimer();
     syncCoachVoiceUi();
 
-    startVoiceTurn();
+    const liveEngine = state.health && state.health.engines && state.health.engines.live_stt;
+    if (liveEngine === "none" || typeof WebSocket === "undefined") {
+      cv.liveMode = false;
+      showToast("Live mode unavailable — using upload mode");
+      startUploadVoiceTurn();
+      return;
+    }
+
+    startLiveVoiceCall(callToken);
   }
 
   function endCoachCall(opts) {
@@ -1332,6 +1519,27 @@
   function toggleCallMute() {
     const cv = state.coachVoice;
     if (!cv.active) return;
+
+    if (cv.liveMode) {
+      if (!cv.muted) {
+        cv.muted = true;
+        cv.pcmBuffer = [];
+        cv.pcmBufferedSamples = 0;
+        if (cv.phase === "speaking" || cv.audioEl || cv.preloadedAudio) {
+          stopCoachAudioPlayback();
+        }
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+        return;
+      }
+
+      cv.muted = false;
+      cv.analyser = cv.micAnalyser;
+      cv.waveFallback = !cv.micAnalyser;
+      cv.phase = cv.wsReady ? "listening" : "connecting";
+      syncCoachVoiceUi();
+      return;
+    }
 
     if (!cv.muted) {
       cv.muted = true;
@@ -1354,7 +1562,7 @@
         }
         cleanupCoachVoiceMedia();
         cv.phase = "muted";
-      } else if (cv.phase === "speaking" || cv.audioEl) {
+      } else if (cv.phase === "speaking" || cv.audioEl || cv.preloadedAudio) {
         stopCoachAudioPlayback();
         cv.phase = "muted";
       }
@@ -1364,10 +1572,518 @@
 
     cv.muted = false;
     if (cv.phase === "muted") {
-      startVoiceTurn();
+      startUploadVoiceTurn();
     } else {
       syncCoachVoiceUi();
     }
+  }
+
+  function fallbackToUploadMode() {
+    const cv = state.coachVoice;
+    if (!cv.active || !cv.liveMode || cv.wsClosingIntentionally) return;
+    cv.liveMode = false;
+    closeLiveSttSocket();
+    cleanupCoachVoiceMedia();
+    showToast("Live mode unavailable — using upload mode");
+    if (cv.muted) {
+      cv.phase = "muted";
+      syncCoachVoiceUi();
+      return;
+    }
+    startUploadVoiceTurn();
+  }
+
+  function handleLiveMicFrame(float32Chunk, inputRate, callToken) {
+    const cv = state.coachVoice;
+    if (!cv.active || !cv.liveMode || callToken !== cv.callToken) return;
+    if (cv.muted || !cv.ws || cv.ws.readyState !== WebSocket.OPEN || !cv.wsReady) {
+      if (cv.pcmBufferedSamples) {
+        cv.pcmBuffer = [];
+        cv.pcmBufferedSamples = 0;
+      }
+      return;
+    }
+
+    const resampled = downsampleFloat32(float32Chunk, inputRate, LIVE_STT_TARGET_RATE);
+    if (!resampled.length) return;
+    cv.pcmBuffer.push(resampled);
+    cv.pcmBufferedSamples += resampled.length;
+
+    while (cv.pcmBufferedSamples >= LIVE_STT_CHUNK_SAMPLES) {
+      const merged = new Float32Array(LIVE_STT_CHUNK_SAMPLES);
+      let offset = 0;
+      while (offset < LIVE_STT_CHUNK_SAMPLES && cv.pcmBuffer.length) {
+        const head = cv.pcmBuffer[0];
+        const needed = LIVE_STT_CHUNK_SAMPLES - offset;
+        if (head.length <= needed) {
+          merged.set(head, offset);
+          offset += head.length;
+          cv.pcmBuffer.shift();
+        } else {
+          merged.set(head.subarray(0, needed), offset);
+          cv.pcmBuffer[0] = head.subarray(needed);
+          offset += needed;
+        }
+      }
+      cv.pcmBufferedSamples -= LIVE_STT_CHUNK_SAMPLES;
+
+      const pcm16 = float32ToInt16Pcm(merged);
+      try {
+        cv.ws.send(pcm16.buffer);
+      } catch (_e) {
+        // onclose/onerror will trigger fallback
+        break;
+      }
+    }
+  }
+
+  async function startLiveVoiceCall(callToken) {
+    const cv = state.coachVoice;
+    if (!cv.active || callToken !== cv.callToken) return;
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Microphone capture unavailable in this browser.", true);
+      cv.liveMode = false;
+      cv.muted = true;
+      cv.phase = "muted";
+      syncCoachVoiceUi();
+      return;
+    }
+
+    cv.liveMode = true;
+    cv.wsReady = false;
+    cv.phase = "connecting";
+    syncCoachVoiceUi();
+
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          sampleRate: LIVE_STT_TARGET_RATE,
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
+      });
+    } catch (err) {
+      if (err && err.name === "OverconstrainedError") {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (err2) {
+          err = err2;
+        }
+      }
+      if (!stream) {
+        if (!cv.active || callToken !== cv.callToken) return;
+        const msg =
+          err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
+            ? "Microphone permission not granted."
+            : (err && err.message) || "Could not access microphone.";
+        showToast(msg, true);
+        cv.liveMode = false;
+        cv.muted = true;
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+        return;
+      }
+    }
+
+    if (!cv.active || callToken !== cv.callToken) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    cv.stream = stream;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      fallbackToUploadMode();
+      return;
+    }
+
+    let audioCtx = null;
+    try {
+      audioCtx = new AudioCtx({ sampleRate: LIVE_STT_TARGET_RATE });
+    } catch (_e) {
+      try {
+        audioCtx = new AudioCtx();
+      } catch (_e2) {
+        fallbackToUploadMode();
+        return;
+      }
+    }
+
+    cv.audioCtx = audioCtx;
+    if (audioCtx.state === "suspended" && typeof audioCtx.resume === "function") {
+      audioCtx.resume().catch(() => {});
+    }
+
+    const source = audioCtx.createMediaStreamSource(stream);
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    cv.micSource = source;
+    cv.micAnalyser = analyser;
+    cv.analyser = analyser;
+    cv.waveFallback = false;
+
+    const silentGain = audioCtx.createGain();
+    silentGain.gain.value = 0;
+    silentGain.connect(audioCtx.destination);
+    cv.silentGain = silentGain;
+
+    let processorAttached = false;
+    if (audioCtx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        const blob = new Blob([PCM_WORKLET_SOURCE], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        cv.workletUrl = url;
+        await audioCtx.audioWorklet.addModule(url);
+        if (!cv.active || !cv.liveMode || callToken !== cv.callToken) {
+          return;
+        }
+        const workletNode = new AudioWorkletNode(audioCtx, "gv-pcm-processor");
+        workletNode.port.onmessage = (ev) => {
+          if (ev.data) {
+            handleLiveMicFrame(ev.data, audioCtx.sampleRate, callToken);
+          }
+        };
+        source.connect(workletNode);
+        workletNode.connect(silentGain);
+        cv.workletNode = workletNode;
+        processorAttached = true;
+      } catch (_e) {
+        // Fall through to ScriptProcessorNode fallback
+      }
+    }
+
+    if (!processorAttached && typeof audioCtx.createScriptProcessor === "function") {
+      try {
+        const scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
+        scriptNode.onaudioprocess = (ev) => {
+          const ch = ev.inputBuffer.getChannelData(0);
+          handleLiveMicFrame(ch, audioCtx.sampleRate, callToken);
+        };
+        source.connect(scriptNode);
+        scriptNode.connect(silentGain);
+        cv.scriptNode = scriptNode;
+        processorAttached = true;
+      } catch (_e) {
+        processorAttached = false;
+      }
+    }
+
+    if (!processorAttached) {
+      fallbackToUploadMode();
+      return;
+    }
+
+    if (!cv.active || !cv.liveMode || callToken !== cv.callToken) return;
+
+    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${wsProto}//${window.location.host}/ws/stt`;
+    let ws = null;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+    } catch (_e) {
+      fallbackToUploadMode();
+      return;
+    }
+
+    cv.ws = ws;
+
+    ws.onmessage = (ev) => {
+      if (!cv.active || !cv.liveMode || callToken !== cv.callToken || cv.ws !== ws) return;
+      let msg = null;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch (_e) {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "ready") {
+        cv.wsReady = true;
+        if (!cv.muted && cv.phase === "connecting") {
+          cv.phase = "listening";
+          cv.analyser = cv.micAnalyser;
+          cv.waveFallback = !cv.micAnalyser;
+          syncCoachVoiceUi();
+        }
+      } else if (msg.type === "speech_start") {
+        if (cv.muted) return;
+        if (cv.phase === "speaking" || cv.audioEl || cv.preloadedAudio) {
+          stopCoachAudioPlayback();
+        }
+        cv.lastRepCaption = "";
+        cv.phase = "listening";
+        cv.analyser = cv.micAnalyser;
+        cv.waveFallback = !cv.micAnalyser;
+        syncCoachVoiceUi();
+      } else if (msg.type === "partial") {
+        if (cv.muted) return;
+        const partialText = String(msg.text || "").trim();
+        if (partialText) {
+          cv.lastRepCaption = partialText;
+          syncCallCaptions();
+        }
+      } else if (msg.type === "final") {
+        if (cv.muted) return;
+        const finalText = String(msg.text || "").trim();
+        if (!finalText) return;
+        cv.lastRepCaption = finalText;
+        syncCallCaptions();
+        handleLiveFinalTranscript(finalText);
+      } else if (msg.type === "error") {
+        fallbackToUploadMode();
+      }
+    };
+
+    ws.onerror = () => {
+      if (!cv.active || !cv.liveMode || callToken !== cv.callToken || cv.ws !== ws) return;
+      fallbackToUploadMode();
+    };
+
+    ws.onclose = () => {
+      if (!cv.active || !cv.liveMode || callToken !== cv.callToken || cv.ws !== ws) return;
+      if (!cv.wsClosingIntentionally) {
+        fallbackToUploadMode();
+      }
+    };
+  }
+
+  async function handleLiveFinalTranscript(finalText) {
+    const cv = state.coachVoice;
+    if (!cv.active || !state.coachSession || !state.coachSession.session_id) return;
+
+    if (cv.abortController) {
+      try {
+        cv.abortController.abort();
+      } catch (_e) {
+        // ignore abort error
+      }
+      cv.abortController = null;
+    }
+    stopCoachAudioPlayback();
+
+    const token = ++cv.turnToken;
+    cv.phase = "thinking";
+    cv.analyser = null;
+    cv.waveFallback = false;
+    syncCoachVoiceUi();
+
+    const controller = new AbortController();
+    cv.abortController = controller;
+
+    let updated = null;
+    try {
+      updated = await apiJson(
+        `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/reply`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: finalText }),
+          signal: controller.signal,
+        }
+      );
+    } catch (err) {
+      if (cv.abortController === controller) cv.abortController = null;
+      if (err && err.name === "AbortError") return;
+      if (!cv.active || token !== cv.turnToken) return;
+      showToast((err && err.message) || "Could not get coach reply.", true);
+      cv.phase = cv.muted ? "muted" : "listening";
+      cv.analyser = cv.muted ? null : cv.micAnalyser;
+      syncCoachVoiceUi();
+      return;
+    }
+
+    if (cv.abortController === controller) cv.abortController = null;
+    if (!cv.active || token !== cv.turnToken) return;
+
+    state.coachSession = updated;
+    const msgs = (updated && updated.messages) || [];
+    let coachText = "";
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      if (msgs[i].role !== "rep" && msgs[i].content) {
+        coachText = String(msgs[i].content).trim();
+        cv.lastCoachCaption = coachText;
+        break;
+      }
+    }
+    syncCallIdentity();
+    syncCallCaptions();
+    renderCoachSession(updated, { scrollLatest: true });
+    if (cv.notesOpen) {
+      renderCallNotesSheet();
+    }
+
+    if (!coachText) {
+      finishCoachSpeakingTurn(token);
+      return;
+    }
+
+    await playCoachReplySentences(coachText, token);
+  }
+
+  function createPreloadedAudio(sentence, idx) {
+    const audio = new Audio();
+    audio.preload = "auto";
+    audio.src = buildTtsStreamUrl(sentence, idx);
+    try {
+      audio.load();
+    } catch (_e) {
+      // ignore preload errors
+    }
+    return audio;
+  }
+
+  function finishCoachSpeakingTurn(token) {
+    const cv = state.coachVoice;
+    stopCoachAudioPlayback();
+    if (!cv.active || token !== cv.turnToken) return;
+    if (cv.muted) {
+      cv.phase = "muted";
+      syncCoachVoiceUi();
+      return;
+    }
+    const delayMs = cv.liveMode ? 150 : 200;
+    cv.resumeTimerId = setTimeout(() => {
+      cv.resumeTimerId = null;
+      if (!cv.active || cv.muted || token !== cv.turnToken) return;
+      if (cv.liveMode) {
+        cv.analyser = cv.micAnalyser;
+        cv.waveFallback = !cv.micAnalyser;
+        cv.phase = cv.wsReady ? "listening" : "connecting";
+        syncCoachVoiceUi();
+      } else {
+        startUploadVoiceTurn();
+      }
+    }, delayMs);
+  }
+
+  async function playCoachReplySentences(coachText, token) {
+    const cv = state.coachVoice;
+    const sentences = splitSentences(coachText);
+    if (!sentences.length) {
+      finishCoachSpeakingTurn(token);
+      return;
+    }
+
+    let nextAudio = createPreloadedAudio(sentences[0], 0);
+
+    const playIndex = async (idx) => {
+      if (!cv.active || token !== cv.turnToken) {
+        cleanupAudioElement(nextAudio);
+        return;
+      }
+      if (cv.muted) {
+        cleanupAudioElement(nextAudio);
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+        return;
+      }
+
+      const audio = nextAudio || createPreloadedAudio(sentences[idx], idx);
+      nextAudio = null;
+      cv.preloadedAudio = null;
+      cv.audioEl = audio;
+
+      if (idx + 1 < sentences.length) {
+        nextAudio = createPreloadedAudio(sentences[idx + 1], idx + 1);
+        cv.preloadedAudio = nextAudio;
+      }
+
+      disconnectPlaybackAnalyser();
+      const playbackCtx = getSharedPlaybackAudioCtx();
+      cv.waveFallback = true;
+      if (playbackCtx) {
+        try {
+          const src = playbackCtx.createMediaElementSource(audio);
+          const analyser = playbackCtx.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          analyser.connect(playbackCtx.destination);
+          cv.playbackSource = src;
+          cv.playbackAnalyser = analyser;
+          cv.analyser = analyser;
+          cv.waveFallback = false;
+        } catch (_e) {
+          cv.analyser = null;
+          cv.waveFallback = true;
+        }
+      }
+
+      audio.onplaying = () => {
+        if (!cv.active || token !== cv.turnToken || cv.audioEl !== audio) return;
+        if (cv.muted) {
+          stopCoachAudioPlayback();
+          cv.phase = "muted";
+          syncCoachVoiceUi();
+          return;
+        }
+        if (
+          playbackCtx &&
+          playbackCtx.state === "suspended" &&
+          typeof playbackCtx.resume === "function"
+        ) {
+          playbackCtx.resume().catch(() => {});
+        }
+        cv.phase = "speaking";
+        syncCoachVoiceUi();
+      };
+
+      audio.onended = () => {
+        if (cv.audioEl === audio) {
+          disconnectPlaybackAnalyser();
+          cleanupAudioElement(audio);
+          cv.audioEl = null;
+        }
+        if (!cv.active || token !== cv.turnToken) {
+          stopCoachAudioPlayback();
+          return;
+        }
+        if (cv.muted) {
+          stopCoachAudioPlayback();
+          cv.phase = "muted";
+          syncCoachVoiceUi();
+          return;
+        }
+        if (idx + 1 < sentences.length) {
+          playIndex(idx + 1);
+        } else {
+          finishCoachSpeakingTurn(token);
+        }
+      };
+
+      audio.onerror = () => {
+        stopCoachAudioPlayback();
+        if (!cv.active || token !== cv.turnToken) return;
+        if (idx === 0) {
+          endCoachCall();
+          showToast("Voice reply unavailable — continuing in text");
+        } else {
+          finishCoachSpeakingTurn(token);
+        }
+      };
+
+      try {
+        await audio.play();
+      } catch (err) {
+        if (!cv.active || token !== cv.turnToken || cv.audioEl !== audio) return;
+        stopCoachAudioPlayback();
+        if (err && err.name === "AbortError") return;
+        if (err && err.name === "NotAllowedError") {
+          showToast((err && err.message) || "Audio playback blocked.", true);
+          finishCoachSpeakingTurn(token);
+        } else {
+          endCoachCall();
+          showToast("Voice reply unavailable — continuing in text");
+        }
+      }
+    };
+
+    await playIndex(0);
   }
 
   function pickVoiceMimeType() {
@@ -1399,7 +2115,7 @@
     return Math.sqrt(sumSq / byteBuf.length);
   }
 
-  async function startVoiceTurn() {
+  async function startUploadVoiceTurn() {
     if (!state.coachSession || !state.coachSession.session_id) {
       showToast("Pick a customer first", true);
       return;
@@ -1479,7 +2195,7 @@
         showToast("Didn't catch that — listening again…");
         cv.resumeTimerId = setTimeout(() => {
           cv.resumeTimerId = null;
-          if (cv.active && !cv.muted && token === cv.turnToken) startVoiceTurn();
+          if (cv.active && !cv.muted && token === cv.turnToken) startUploadVoiceTurn();
         }, 500);
         return;
       }
@@ -1600,7 +2316,7 @@
         }
         cv.resumeTimerId = setTimeout(() => {
           cv.resumeTimerId = null;
-          if (cv.active && !cv.muted && token === cv.turnToken) startVoiceTurn();
+          if (cv.active && !cv.muted && token === cv.turnToken) startUploadVoiceTurn();
         }, 600);
         return;
       }
@@ -1648,14 +2364,13 @@
       return;
     }
 
-    let audioSrc = "";
-    if (hasLegacyAudio) {
-      const mime = res.mime || "audio/mpeg";
-      audioSrc = `data:${mime};base64,${res.audio_b64}`;
-    } else {
-      audioSrc = "/api/tts/stream?text=" + encodeURIComponent(coachText) + "&t=" + Date.now();
+    if (!hasLegacyAudio) {
+      await playCoachReplySentences(coachText, token);
+      return;
     }
 
+    const mime = res.mime || "audio/mpeg";
+    const audioSrc = `data:${mime};base64,${res.audio_b64}`;
     const audio = new Audio(audioSrc);
     cv.audioEl = audio;
 
@@ -1695,19 +2410,7 @@
     };
 
     audio.onended = () => {
-      stopCoachAudioPlayback();
-      if (!cv.active || token !== cv.turnToken) return;
-      if (cv.muted) {
-        cv.phase = "muted";
-        syncCoachVoiceUi();
-        return;
-      }
-      cv.resumeTimerId = setTimeout(() => {
-        cv.resumeTimerId = null;
-        if (cv.active && !cv.muted && token === cv.turnToken) {
-          startVoiceTurn();
-        }
-      }, 200);
+      finishCoachSpeakingTurn(token);
     };
 
     audio.onerror = () => {
@@ -1725,12 +2428,7 @@
       if (err && err.name === "AbortError") return;
       if (err && err.name === "NotAllowedError") {
         showToast((err && err.message) || "Audio playback blocked.", true);
-        if (cv.muted) {
-          cv.phase = "muted";
-          syncCoachVoiceUi();
-        } else {
-          startVoiceTurn();
-        }
+        finishCoachSpeakingTurn(token);
       } else {
         endCoachCall();
         showToast("Voice reply unavailable — continuing in text");
@@ -1742,17 +2440,33 @@
     const cv = state.coachVoice;
     if (!cv.active) return;
     if (cv.muted || cv.phase === "muted") {
-      cv.muted = false;
-      startVoiceTurn();
+      toggleCallMute();
       return;
     }
     if (cv.phase === "speaking") {
       // Barge-in: stop audio immediately and listen for the next turn
       stopCoachAudioPlayback();
-      startVoiceTurn();
+      if (cv.liveMode) {
+        cv.analyser = cv.micAnalyser;
+        cv.waveFallback = !cv.micAnalyser;
+        cv.phase = cv.wsReady ? "listening" : "connecting";
+        syncCoachVoiceUi();
+      } else {
+        startUploadVoiceTurn();
+      }
       return;
     }
     if (cv.phase === "listening") {
+      if (cv.liveMode) {
+        if (cv.ws && cv.ws.readyState === WebSocket.OPEN) {
+          try {
+            cv.ws.send(JSON.stringify({ type: "flush" }));
+          } catch (_e) {
+            // ignore flush errors
+          }
+        }
+        return;
+      }
       // Finish recording early and process what was said
       if (cv.mediaRecorder && cv.mediaRecorder.state === "recording") {
         try {
