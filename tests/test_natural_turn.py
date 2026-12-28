@@ -48,29 +48,60 @@ def test_turn_merge_ms_config(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_is_continuing_heuristic_cases() -> None:
-    # Complete >= 6-word sentences with terminal punctuation -> False
+    # Complete sentences with terminal punctuation -> False (regardless of word count)
     assert coach._is_continuing("We need it live by next month.") is False
     assert coach._is_continuing("Are they evaluating any competitor right now?") is False
+    assert coach._is_continuing("We need it next month.") is False
+    assert coach._is_continuing("He is the Director.") is False
+    assert coach._is_continuing("Yes.") is False
+    assert coach._is_continuing("budget is 90000.") is False
 
     # >= 6-word message ending in a number/amount -> False
     assert coach._is_continuing("Yes the owner approved budget of 90000") is False
 
-    # Short fragments (< 6 words) -> True (even with punctuation or ending in number)
+    # Short unpunctuated fragments (< 6 words) -> True
     assert coach._is_continuing("budget is 90000") is True
-    assert coach._is_continuing("We need it next month.") is True
     assert coach._is_continuing("and also") is True
 
     # No terminal punctuation on non-numeric ending -> True
     assert coach._is_continuing("basically they said the price is high") is True
     assert coach._is_continuing("We need it live by next month") is True
 
-    # Trailing conjunction / filler words -> True
+    # Trailing conjunction / filler words and ellipsis -> True
     assert coach._is_continuing("We met Rakesh at Acme Traders and") is True
     assert coach._is_continuing("He liked the demo a lot so.") is True
     assert coach._is_continuing("They want to evaluate Mera.work first...") is True
 
     # Empty -> True
     assert coach._is_continuing("   ") is True
+
+
+def test_coach_reply_short_punctuated_sentence_speaks_and_unpunctuated_acks(
+    client: TestClient,
+) -> None:
+    start = client.post("/api/coach/start", json={"customer_id": 4, "rep": "Priya"}).json()
+    sid = start["session_id"]
+
+    # Short punctuated sentence must be treated as a complete turn (not ack-only)
+    resp = client.post(f"/api/coach/{sid}/reply", json={"message": "He is the Director."})
+    assert resp.status_code == 200
+    body = resp.json()
+
+    assert body["ack_only"] is False
+    assert body["conversation_state"] != "listening_for_rep"
+    assert body["next_question"] is not None
+    coach_msg = body["messages"][-1]
+    assert coach_msg["role"] == "coach"
+    assert coach_msg["content"] != "Got it — noted."
+    assert coach_msg["content"] != "Got it — noted, keep going."
+
+    # Short unpunctuated fragment still takes the ack-only path
+    frag = client.post(f"/api/coach/{sid}/reply", json={"message": "budget is 90000"})
+    assert frag.status_code == 200
+    frag_body = frag.json()
+    assert frag_body["ack_only"] is True
+    assert frag_body["conversation_state"] == "listening_for_rep"
+    assert frag_body["next_question"] is None
 
 
 def test_coach_reply_continuing_ack_only_skips_llm_and_extracts_slots(

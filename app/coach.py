@@ -56,34 +56,39 @@ def _is_continuing(message: str) -> bool:
     """Return True when a rep utterance looks unfinished / mid-briefing.
 
     Deterministic heuristic:
-    1. Fewer than 6 whitespace-separated words -> True (short fragments like
-       "budget is 90000" or any 5-word clause are treated as continuing).
-    2. Ends with ellipsis ("..." / "…") or a trailing conjunction/filler
-       ("and", "but", "so", "also", "then", "because", "plus", "with", "like") -> True.
-    3. Does not end with terminal punctuation (., !, ?, ।) AND the last token
-       is not a number/amount -> True.
-    Otherwise -> False (complete rep turn ready for a full coach reply).
+    1. Empty -> True.
+    2. Ends with ellipsis ("..." / "…") -> True.
+    3. Last word is a trailing conjunction/filler ("and", "but", "so", "also",
+       "then", "because", "plus", "with", "like") -> True.
+    4. Ends with terminal punctuation (., !, ?, ।) -> False (complete turn,
+       regardless of word count).
+    5. Fewer than 6 whitespace-separated words -> True (short unpunctuated
+       fragments such as "budget is 90000" stay ack-only).
+    6. Last token is not a number/amount -> True.
+    7. Otherwise -> False (complete rep turn ready for a full coach reply).
     """
     trimmed = (message or "").strip()
     if not trimmed:
         return True
 
-    words = trimmed.split()
-    if len(words) < 6:
-        return True
-
     if trimmed.endswith("...") or trimmed.endswith("…"):
         return True
 
+    words = trimmed.split()
     last_raw = words[-1]
     last_alpha = re.sub(r"[^\w]+$", "", last_raw.lower())
     if last_alpha in _CONTINUING_TRAILING_FILLERS:
         return True
 
-    ends_terminal = trimmed.endswith(_TERMINAL_PUNCTUATION)
+    if trimmed.endswith(_TERMINAL_PUNCTUATION):
+        return False
+
+    if len(words) < 6:
+        return True
+
     last_clean = last_raw.strip(".,!?;:\"'()[]{}")
     last_is_number = bool(_NUMBER_OR_AMOUNT_RE.match(last_clean))
-    if not ends_terminal and not last_is_number:
+    if not last_is_number:
         return True
 
     return False
