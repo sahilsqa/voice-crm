@@ -1003,7 +1003,17 @@
       if (cv.abortController === controller) cv.abortController = null;
       if (err && err.name === "AbortError") return;
       if (token !== cv.turnToken || !cv.active) return;
-      showToast((err && err.message) || "Voice conversation failed.", true);
+      const msg = (err && err.message) || "Voice conversation failed.";
+      // Silence / no speech captured: keep the conversation going instead of exiting voice mode
+      if (/empty text|no speech|didn't catch/i.test(msg)) {
+        showToast("Didn't catch that — listening again…");
+        cv.resumeTimerId = setTimeout(() => {
+          cv.resumeTimerId = null;
+          if (cv.active && token === cv.turnToken) startVoiceTurn();
+        }, 600);
+        return;
+      }
+      showToast(msg, true);
       stopCoachVoice();
       return;
     }
