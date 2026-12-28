@@ -78,7 +78,7 @@ def test_coach_reply_clamps_long_four_sentence_reply(
 
     monkeypatch.setattr(llm, "call_structured", fake_call_structured)
 
-    updated = coach.reply(sid, "Met the team briefly today")
+    updated = coach.reply(sid, "Met the team briefly today to review the rollout.")
     last_msg = updated["messages"][-1]
     assert last_msg["role"] == "coach"
     content = last_msg["content"]
@@ -117,7 +117,7 @@ def test_coach_reply_clamps_talking_points_private_notes_and_next_question(
 
     monkeypatch.setattr(llm, "call_structured", fake_call_structured)
 
-    updated = coach.reply(sid, "They want to move quickly")
+    updated = coach.reply(sid, "They want to move quickly on this rollout.")
     notes = updated["notes"]
 
     assert len(notes["talking_points"]) == 3

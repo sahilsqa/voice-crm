@@ -33,6 +33,7 @@ from app.config import (
     get_live_stt_silence_ms,
     get_live_stt_url,
     get_sarvam_api_key,
+    get_turn_merge_ms,
     is_live_stt_enabled,
 )
 
@@ -218,9 +219,49 @@ async def relay_websocket(
     try:
         async with open_sarvam_realtime_ws(language_code=language_code) as upstream:
             upstream_ended_cleanly = False
+            pending_final_text = ""
+            pending_final_at: float | None = None
+            merge_timer_task: asyncio.Task[None] | None = None
+
+            async def flush_pending_final(*, cancel_timer: bool = True) -> None:
+                nonlocal pending_final_text, pending_final_at, merge_timer_task
+                if (
+                    cancel_timer
+                    and merge_timer_task is not None
+                    and not merge_timer_task.done()
+                ):
+                    merge_timer_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await merge_timer_task
+                if cancel_timer or (merge_timer_task is not None and merge_timer_task.done()):
+                    merge_timer_task = None
+                text_to_send = pending_final_text.strip()
+                pending_final_text = ""
+                pending_final_at = None
+                if text_to_send and not client_disconnected.is_set():
+                    elapsed_ms = int((time.monotonic() - started_at) * 1000)
+                    await _safe_send_json(
+                        ws_client,
+                        {"type": "final", "text": text_to_send, "at": elapsed_ms},
+                    )
+
+            async def _debounce_fire(delay_s: float) -> None:
+                try:
+                    if delay_s > 0:
+                        await asyncio.sleep(delay_s)
+                    await flush_pending_final(cancel_timer=False)
+                except asyncio.CancelledError:
+                    raise
+
+            def schedule_merge_flush() -> None:
+                nonlocal merge_timer_task
+                if merge_timer_task is not None and not merge_timer_task.done():
+                    merge_timer_task.cancel()
+                delay_s = get_turn_merge_ms() / 1000.0
+                merge_timer_task = asyncio.create_task(_debounce_fire(delay_s))
 
             async def upstream_to_client() -> None:
-                nonlocal upstream_ended_cleanly
+                nonlocal upstream_ended_cleanly, pending_final_text, pending_final_at
                 try:
                     async for raw_ev in upstream:
                         if client_disconnected.is_set():
@@ -234,6 +275,9 @@ async def relay_websocket(
                         if etype == "session.begin":
                             await _safe_send_json(ws_client, {"type": "ready"})
                         elif etype == "vad.speech_start":
+                            if pending_final_text:
+                                # Rep started speaking again before debounce expired — defer flush
+                                schedule_merge_flush()
                             await _safe_send_json(
                                 ws_client,
                                 {"type": "speech_start", "at": elapsed_ms},
@@ -243,6 +287,9 @@ async def relay_websocket(
                         elif etype == "transcript.partial":
                             text = str(ev.get("text") or "").strip()
                             if text:
+                                if pending_final_text:
+                                    # Still actively speaking — keep deferring pending merge flush
+                                    schedule_merge_flush()
                                 await _safe_send_json(
                                     ws_client,
                                     {"type": "partial", "text": text},
@@ -250,14 +297,18 @@ async def relay_websocket(
                         elif etype == "transcript.final":
                             text = str(ev.get("text") or "").strip()
                             if text:
-                                await _safe_send_json(
-                                    ws_client,
-                                    {"type": "final", "text": text, "at": elapsed_ms},
-                                )
+                                if pending_final_text:
+                                    pending_final_text = f"{pending_final_text} {text}"
+                                else:
+                                    pending_final_text = text
+                                pending_final_at = time.monotonic()
+                                schedule_merge_flush()
                         elif etype in ("session.end", "end"):
                             upstream_ended_cleanly = True
+                            await flush_pending_final()
                             break
                         elif etype == "error":
+                            await flush_pending_final()
                             msg = str(
                                 ev.get("message") or ev.get("code") or "Upstream STT error"
                             )
@@ -269,8 +320,10 @@ async def relay_websocket(
                                 upstream_ended_cleanly = True
                                 break
                 except asyncio.CancelledError:
+                    await flush_pending_final()
                     raise
                 except Exception as exc:
+                    await flush_pending_final()
                     if not client_disconnected.is_set():
                         logger.warning("Upstream STT stream error: %s", exc)
                         await _safe_send_json(
@@ -278,6 +331,8 @@ async def relay_websocket(
                             {"type": "error", "message": str(exc)},
                         )
                     return
+
+                await flush_pending_final()
 
                 if (
                     not upstream_ended_cleanly
@@ -298,6 +353,8 @@ async def relay_websocket(
                         msg = await ws_client.receive()
                         if msg.get("type") == "websocket.disconnect":
                             client_disconnected.set()
+                            if merge_timer_task is not None and not merge_timer_task.done():
+                                merge_timer_task.cancel()
                             with suppress(Exception):
                                 await upstream.send_realtime_end(RealtimeEnd())
                             break
@@ -329,6 +386,7 @@ async def relay_websocket(
                                     with suppress(Exception):
                                         await upstream.send_realtime_end(RealtimeEnd())
                             elif action == "flush":
+                                await flush_pending_final()
                                 if hasattr(upstream, "send_realtime_flush"):
                                     with suppress(Exception):
                                         await upstream.send_realtime_flush(RealtimeFlush())
@@ -378,6 +436,7 @@ async def relay_websocket(
                     if not task.done():
                         task.cancel()
                 await asyncio.gather(up_task, down_task, ping_task, return_exceptions=True)
+                await flush_pending_final()
     except LiveSTTUnavailableError as exc:
         await _safe_send_json(ws_client, {"type": "error", "message": str(exc)})
     except Exception as exc:

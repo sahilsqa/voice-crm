@@ -89,6 +89,16 @@ def get_live_stt_silence_ms() -> int:
         return 450
 
 
+def get_turn_merge_ms() -> int:
+    """Debounce window (ms) for merging consecutive Sarvam transcript.final events."""
+    raw = os.environ.get("TURN_MERGE_MS", "1500").strip()
+    try:
+        val = int(raw)
+        return val if val >= 0 else 1500
+    except ValueError:
+        return 1500
+
+
 def get_live_stt_language() -> str:
     raw = os.environ.get("LIVE_STT_LANGUAGE", "").strip()
     return raw or get_stt_language()

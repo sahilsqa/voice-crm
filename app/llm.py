@@ -657,7 +657,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
         "CUSTOMER", "COMPANY", "TITLE", "CITY", "INDUSTRY", "STAGE", "AMOUNT",
         "CONVERSION_PCT", "CONVERSION_TIER", "BEST_TIME_WINDOW", "CURRENT_SLOTS_JSON",
         "PROOF_JSON", "CRM_NOTES", "ENRICHMENT", "RECENT_CHAT", "REP_MESSAGE",
-        "SUGGESTED_NEXT_QUESTION",
+        "REP_IS_CONTINUING", "ALL_SLOTS_FILLED", "SUGGESTED_NEXT_QUESTION",
     )
     label_guard = "|".join(all_labels)
 
@@ -681,6 +681,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     conv_tier = _grab("CONVERSION_TIER", "B")
     best_win = _grab("BEST_TIME_WINDOW", "Tue–Thu 11:00–13:00 IST")
     rep_message = _grab("REP_MESSAGE", "")
+    rep_is_continuing = _grab("REP_IS_CONTINUING", "false").lower() == "true"
     suggested_q = _grab("SUGGESTED_NEXT_QUESTION", "")
 
     current_slots: dict[str, Any] = {}
@@ -732,14 +733,23 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
             if ack_bits
             else f"Noted for {comp_display}."
         )
-        if suggested_q:
+        if rep_is_continuing:
+            reply = "Got it — noted."
+            next_q = None
+        elif suggested_q:
             reply = f"{ack_text} {suggested_q}"
             next_q = suggested_q
         elif first_proof:
-            reply = f"{ack_text} Win chance is {conv_pct} — cite {first_proof.get('company')} and book {best_win}."
+            reply = (
+                f"{ack_text} Cite {first_proof.get('company')} during {best_win}. "
+                "Want me to log this and book the call?"
+            )
             next_q = None
         else:
-            reply = f"{ack_text} Win chance is {conv_pct} — lock a call during {best_win}."
+            reply = (
+                f"{ack_text} Best window is {best_win}. "
+                "Want me to log this and book the call?"
+            )
             next_q = None
     else:
         proof_note = (

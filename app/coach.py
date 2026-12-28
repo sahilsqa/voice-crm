@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime
 from typing import Any
@@ -33,6 +34,82 @@ SLOT_KEYS: tuple[str, ...] = (
     "amount",
     "stage",
 )
+
+_CONTINUING_TRAILING_FILLERS = frozenset(
+    {
+        "and",
+        "but",
+        "so",
+        "also",
+        "then",
+        "because",
+        "plus",
+        "with",
+        "like",
+    }
+)
+_TERMINAL_PUNCTUATION = (".", "!", "?", "।")
+_NUMBER_OR_AMOUNT_RE = re.compile(r"^[₹$]?\d[\d,]*(?:\.\d+)?[kKmMbB]?%?$")
+
+
+def _is_continuing(message: str) -> bool:
+    """Return True when a rep utterance looks unfinished / mid-briefing.
+
+    Deterministic heuristic:
+    1. Fewer than 6 whitespace-separated words -> True (short fragments like
+       "budget is 90000" or any 5-word clause are treated as continuing).
+    2. Ends with ellipsis ("..." / "…") or a trailing conjunction/filler
+       ("and", "but", "so", "also", "then", "because", "plus", "with", "like") -> True.
+    3. Does not end with terminal punctuation (., !, ?, ।) AND the last token
+       is not a number/amount -> True.
+    Otherwise -> False (complete rep turn ready for a full coach reply).
+    """
+    trimmed = (message or "").strip()
+    if not trimmed:
+        return True
+
+    words = trimmed.split()
+    if len(words) < 6:
+        return True
+
+    if trimmed.endswith("...") or trimmed.endswith("…"):
+        return True
+
+    last_raw = words[-1]
+    last_alpha = re.sub(r"[^\w]+$", "", last_raw.lower())
+    if last_alpha in _CONTINUING_TRAILING_FILLERS:
+        return True
+
+    ends_terminal = trimmed.endswith(_TERMINAL_PUNCTUATION)
+    last_clean = last_raw.strip(".,!?;:\"'()[]{}")
+    last_is_number = bool(_NUMBER_OR_AMOUNT_RE.match(last_clean))
+    if not ends_terminal and not last_is_number:
+        return True
+
+    return False
+
+
+def _build_continuing_ack(slot_updates: dict[str, Any]) -> str:
+    """Short deterministic ack (<= 6 words, <= 40 chars) while rep is mid-briefing."""
+    if slot_updates:
+        return "Got it — noted, keep going."
+    return "Got it — noted."
+
+
+def _compute_conversation_state(
+    slots: dict[str, Any],
+    customer: dict[str, Any] | None,
+    deal: dict[str, Any] | None,
+    *,
+    continuing: bool,
+) -> str:
+    """Compute conversation_state for frontend turn-taking."""
+    if continuing:
+        return "listening_for_rep"
+    missing_slot, _ = _pick_next_question(slots, customer, deal)
+    if missing_slot is None:
+        return "brief_complete"
+    return "ready_for_question"
 
 
 def _format_customer_card(cust: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -465,6 +542,7 @@ def _build_coach_prompt(
     recent_messages: list[dict[str, Any]],
     rep_message: str,
     suggested_next_question: str | None,
+    rep_is_continuing: bool = False,
 ) -> str:
     cust_name = (customer or {}).get("name") or "Unknown"
     company = (customer or {}).get("company") or "Unknown"
@@ -481,6 +559,7 @@ def _build_coach_prompt(
     history_lines = "\n".join(
         f"- {m['role']}: {m['content']}" for m in recent_messages[-6:]
     ) or "None yet"
+    all_slots_filled = suggested_next_question is None
 
     return f"""You are GroundVoice, a conversational B2B sales coach for Indian sales reps selling Mera.work (mera.work), an employee monitoring solution (attendance tracking, screen/activity monitoring, timesheets, and workforce productivity reporting for teams).
 
@@ -501,17 +580,20 @@ ENRICHMENT: {enr_summary}
 RECENT_CHAT:
 {history_lines}
 REP_MESSAGE: {rep_message}
+REP_IS_CONTINUING: {"true" if rep_is_continuing else "false"}
+ALL_SLOTS_FILLED: {"true" if all_slots_filled else "false"}
 SUGGESTED_NEXT_QUESTION: {suggested_next_question or ""}
 
 Rules:
 1. Never invent customer facts not in CRM, enrichment, or the rep's messages.
 2. Extract any new deal facts from REP_MESSAGE into `slot_updates` (allowed keys: decision_maker, budget, timeline, competitor, pain, next_step, industry, amount, stage).
-3. `reply`: 1-2 short sentences, <= 30 words total. One acknowledgement of what the rep said + one insight or proof mention + at most ONE short question (only if SUGGESTED_NEXT_QUESTION is non-empty). No filler ("Certainly", "Great question", "I'd be happy to"), no restating the deal numbers unless essential, no bullet lists.
-4. `next_question`: <= 15 words, plain question (or null if all slots are filled). Never ask about a slot already filled in CURRENT_SLOTS_JSON.
-5. `talking_points`: 2-3 items, each <= 12 words.
-6. `private_notes`: max 2 sentences (<= 35 words).
-7. `opening_line`: <= 18 words.
-8. Never talk about yourself as a product or mention third-party API vendors.
+3. `reply`: 1-2 short sentences (<= 30 words total). Do not ask a question when the rep is still describing the call — acknowledge and confirm what you captured, and only ask the next question when REP_MESSAGE looks like a complete answer or when the rep asks something. No filler ("Certainly", "Great question", "I'd be happy to"), no restating deal numbers unless essential, no bullet lists.
+4. When REP_IS_CONTINUING is true: `reply` must be a short acknowledgement only ("Got it — noted." / "Okay, keep going."), `next_question` must be null, and still extract `slot_updates`.
+5. When ALL_SLOTS_FILLED is true and REP_IS_CONTINUING is false: summarise and give the concrete suggestion (best time window, what to say, proof) and only ask "Want me to log this and book the call?" — set `next_question` to null and do NOT invent new discovery questions. Otherwise `next_question` <= 15 words, plain question (never ask about a slot already filled in CURRENT_SLOTS_JSON).
+6. `talking_points`: 2-3 items, each <= 12 words.
+7. `private_notes`: max 2 sentences (<= 35 words).
+8. `opening_line`: <= 18 words.
+9. Never talk about yourself as a product or mention third-party API vendors.
 """
 
 
@@ -570,7 +652,12 @@ def _build_session_payload(
     messages: list[dict[str, Any]],
     scheduled: dict[str, Any] | None,
     engine: str,
+    ack_only: bool = False,
+    conversation_state: str | None = None,
 ) -> dict[str, Any]:
+    conv_state = conversation_state or _compute_conversation_state(
+        slots, customer, deal, continuing=ack_only
+    )
     return {
         "session_id": session_id,
         "rep": rep,
@@ -581,6 +668,8 @@ def _build_session_payload(
         "conversion": conversion,
         "prediction": conversion,
         "next_question": next_question,
+        "ack_only": bool(ack_only),
+        "conversation_state": conv_state,
         "best_time": best_windows,
         "proof": proof,
         "notes": notes_obj,
@@ -632,6 +721,7 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         recent_messages=[],
         rep_message="",
         suggested_next_question=suggested_q,
+        rep_is_continuing=False,
     )
     raw = llm.call_structured(prompt, CoachTurn)
     engine = llm.get_last_engine()
@@ -640,6 +730,7 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
     # Always enforce priority-ordered missing slot question when a slot is missing
     raw_next_q = turn.next_question if (turn.next_question and suggested_q) else suggested_q
     reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
+    conv_state = _compute_conversation_state(slots, cust, deal, continuing=False)
 
     session_id = f"cs_{uuid.uuid4().hex[:10]}"
     ts = now_iso()
@@ -647,6 +738,8 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         "notes": notes_obj,
         "conversion": conversion,
         "next_question": final_next_q,
+        "ack_only": False,
+        "conversation_state": conv_state,
         "engine": engine,
     }
 
@@ -691,6 +784,8 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         messages=messages,
         scheduled=None,
         engine=engine,
+        ack_only=False,
+        conversation_state=conv_state,
     )
 
 
@@ -734,7 +829,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             ).fetchall()
         )
 
-    # Pre-extract deterministic slot updates so prompt + next_question reflect newly answered slots
+    # Pre-extract deterministic slot updates so state + scoring always reflect newly answered slots
     det_updates = llm._extract_coach_slot_updates(clean_msg, slots)
     provisional_slots = _normalize_slot_updates(slots, det_updates)
     provisional_conv = _score_conversion(provisional_slots, cust, deal, prev_probability=prev_prob)
@@ -743,44 +838,78 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         provisional_slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
     )
-    _, suggested_q = _pick_next_question(provisional_slots, cust, deal)
 
-    prompt = _build_coach_prompt(
-        customer=cust,
-        deal=deal,
-        slots=provisional_slots,
-        conversion=provisional_conv,
-        best_windows=best_windows,
-        proof=proof,
-        recent_notes=recent_notes,
-        enrichment=enrichment,
-        recent_messages=existing_msgs,
-        rep_message=clean_msg,
-        suggested_next_question=suggested_q,
-    )
-    raw = llm.call_structured(prompt, CoachTurn)
-    engine = llm.get_last_engine()
-    turn = CoachTurn.model_validate(raw)
+    continuing = _is_continuing(clean_msg)
+    if continuing:
+        # Short ack-only path while rep is mid-briefing: skip LLM call, keep existing notes,
+        # emit next_question=None, persist both rep + ack messages, and update slots/score.
+        prev_meta: dict[str, Any] = {}
+        for m in reversed(existing_msgs):
+            if m["role"] == "coach" and m.get("payload"):
+                try:
+                    prev_meta = json.loads(m["payload"])
+                    break
+                except Exception:
+                    pass
 
-    # Merge LLM slot updates on top of deterministic extraction
-    final_slots = _normalize_slot_updates(provisional_slots, turn.slot_updates)
-    final_conv = _score_conversion(final_slots, cust, deal, prev_probability=prev_prob)
-    final_proof = get_proof_points(
-        final_slots.get("industry") or (cust.get("industry") if cust else None),
-        exclude_customer_id=int(cust["id"]) if cust else None,
-    )
-    _, final_suggested_q = _pick_next_question(final_slots, cust, deal)
-    raw_next_q = (
-        turn.next_question
-        if (turn.next_question and final_suggested_q)
-        else final_suggested_q
-    )
-    reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
+        final_slots = provisional_slots
+        final_conv = provisional_conv
+        final_proof = proof
+        reply_text = _build_continuing_ack(det_updates)
+        final_next_q = None
+        notes_obj = prev_meta.get("notes") or {
+            "talking_points": [],
+            "private_notes": "",
+            "opening_line": None,
+        }
+        engine = prev_meta.get("engine") or "local"
+        ack_only = True
+        conv_state = _compute_conversation_state(final_slots, cust, deal, continuing=True)
+    else:
+        _, suggested_q = _pick_next_question(provisional_slots, cust, deal)
+
+        prompt = _build_coach_prompt(
+            customer=cust,
+            deal=deal,
+            slots=provisional_slots,
+            conversion=provisional_conv,
+            best_windows=best_windows,
+            proof=proof,
+            recent_notes=recent_notes,
+            enrichment=enrichment,
+            recent_messages=existing_msgs,
+            rep_message=clean_msg,
+            suggested_next_question=suggested_q,
+            rep_is_continuing=False,
+        )
+        raw = llm.call_structured(prompt, CoachTurn)
+        engine = llm.get_last_engine()
+        turn = CoachTurn.model_validate(raw)
+
+        # Merge LLM slot updates on top of deterministic extraction
+        final_slots = _normalize_slot_updates(provisional_slots, turn.slot_updates)
+        final_conv = _score_conversion(final_slots, cust, deal, prev_probability=prev_prob)
+        final_proof = get_proof_points(
+            final_slots.get("industry") or (cust.get("industry") if cust else None),
+            exclude_customer_id=int(cust["id"]) if cust else None,
+        )
+        _, final_suggested_q = _pick_next_question(final_slots, cust, deal)
+        raw_next_q = (
+            turn.next_question
+            if (turn.next_question and final_suggested_q)
+            else final_suggested_q
+        )
+        reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
+        ack_only = False
+        conv_state = _compute_conversation_state(final_slots, cust, deal, continuing=False)
+
     ts = now_iso()
     turn_meta = {
         "notes": notes_obj,
         "conversion": final_conv,
         "next_question": final_next_q,
+        "ack_only": ack_only,
+        "conversation_state": conv_state,
         "engine": engine,
     }
 
@@ -833,6 +962,8 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         messages=all_msgs,
         scheduled=scheduled,
         engine=engine,
+        ack_only=ack_only,
+        conversation_state=conv_state,
     )
 
 
@@ -877,6 +1008,10 @@ def get_session(session_id: str) -> dict[str, Any]:
         "opening_line": None,
     }
     engine = last_meta.get("engine") or "fallback"
+    ack_only = bool(last_meta.get("ack_only", False))
+    conv_state = last_meta.get("conversation_state") or _compute_conversation_state(
+        slots, cust, deal, continuing=ack_only
+    )
 
     return _build_session_payload(
         session_id=session_id,
@@ -892,6 +1027,8 @@ def get_session(session_id: str) -> dict[str, Any]:
         messages=msgs,
         scheduled=scheduled,
         engine=engine,
+        ack_only=ack_only,
+        conversation_state=conv_state,
     )
 
 

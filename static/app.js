@@ -99,6 +99,11 @@
       abortController: null,
       turnToken: 0,
       callToken: 0,
+      bargeInPending: false,
+      bargeInTimerId: null,
+      bargeInBaseWords: 0,
+      lastPartialAt: 0,
+      lastPartialWordCount: 0,
     },
 
     // Pipeline tab state
@@ -1247,6 +1252,21 @@
       .filter(Boolean);
   }
 
+  function countWords(text) {
+    const clean = String(text || "").trim();
+    return clean ? clean.split(/\s+/).length : 0;
+  }
+
+  function clearPendingBargeIn() {
+    const cv = state.coachVoice;
+    cv.bargeInPending = false;
+    cv.bargeInBaseWords = 0;
+    if (cv.bargeInTimerId) {
+      clearTimeout(cv.bargeInTimerId);
+      cv.bargeInTimerId = null;
+    }
+  }
+
   function buildTtsStreamUrl(sentence, idx) {
     return (
       "/api/tts/stream?text=" +
@@ -1302,6 +1322,9 @@
     cv.wsReady = false;
     cv.pcmBuffer = [];
     cv.pcmBufferedSamples = 0;
+    cv.lastPartialAt = 0;
+    cv.lastPartialWordCount = 0;
+    clearPendingBargeIn();
     if (!ws) return;
     cv.wsClosingIntentionally = true;
     try {
@@ -1413,6 +1436,7 @@
 
   function stopCoachAudioPlayback() {
     const cv = state.coachVoice;
+    clearPendingBargeIn();
     if (cv.resumeTimerId) {
       clearTimeout(cv.resumeTimerId);
       cv.resumeTimerId = null;
@@ -1827,10 +1851,20 @@
         }
       } else if (msg.type === "speech_start") {
         if (cv.muted) return;
-        if (cv.phase === "speaking" || cv.audioEl || cv.preloadedAudio) {
-          stopCoachAudioPlayback();
+        const coachBusyNow =
+          cv.phase === "speaking" ||
+          cv.phase === "thinking" ||
+          Boolean(cv.audioEl || cv.preloadedAudio);
+        if (coachBusyNow) {
+          // Barge-in only after real speech: require >= 2 new words in a partial within 700 ms
+          clearPendingBargeIn();
+          cv.bargeInPending = true;
+          cv.bargeInBaseWords = 0;
+          cv.bargeInTimerId = setTimeout(() => {
+            clearPendingBargeIn();
+          }, 700);
+          return;
         }
-        cv.lastRepCaption = "";
         cv.phase = "listening";
         cv.analyser = cv.micAnalyser;
         cv.waveFallback = !cv.micAnalyser;
@@ -1838,14 +1872,60 @@
       } else if (msg.type === "partial") {
         if (cv.muted) return;
         const partialText = String(msg.text || "").trim();
-        if (partialText) {
-          cv.lastRepCaption = partialText;
+        if (!partialText) return;
+        cv.lastPartialAt = Date.now();
+        const wordCount = countWords(partialText);
+        cv.lastPartialWordCount = wordCount;
+
+        if (cv.bargeInPending) {
+          if (wordCount - cv.bargeInBaseWords >= 2) {
+            clearPendingBargeIn();
+            if (cv.abortController) {
+              try {
+                cv.abortController.abort();
+              } catch (_e) {
+                // ignore abort error
+              }
+              cv.abortController = null;
+            }
+            if (cv.phase === "speaking" || cv.audioEl || cv.preloadedAudio) {
+              stopCoachAudioPlayback();
+            }
+            cv.turnToken += 1;
+            cv.lastRepCaption = partialText;
+            cv.phase = "listening";
+            cv.analyser = cv.micAnalyser;
+            cv.waveFallback = !cv.micAnalyser;
+            syncCoachVoiceUi();
+          }
+          return;
+        }
+
+        if (cv.phase === "speaking" || cv.phase === "thinking") {
+          // Ignore stray partials while coach is speaking/thinking without confirmed barge-in
+          return;
+        }
+
+        cv.lastRepCaption = partialText;
+        if (cv.phase !== "listening") {
+          cv.phase = "listening";
+          cv.analyser = cv.micAnalyser;
+          cv.waveFallback = !cv.micAnalyser;
+          syncCoachVoiceUi();
+        } else {
           syncCallCaptions();
         }
       } else if (msg.type === "final") {
         if (cv.muted) return;
         const finalText = String(msg.text || "").trim();
         if (!finalText) return;
+        // Guard against unmerged final arriving while partials are still streaming (< 400 ms)
+        if (cv.lastPartialAt && Date.now() - cv.lastPartialAt < 400) {
+          cv.lastRepCaption = finalText;
+          syncCallCaptions();
+          return;
+        }
+        clearPendingBargeIn();
         cv.lastRepCaption = finalText;
         syncCallCaptions();
         handleLiveFinalTranscript(finalText);
@@ -1932,8 +2012,21 @@
       renderCallNotesSheet();
     }
 
-    if (!coachText) {
-      finishCoachSpeakingTurn(token);
+    const isAckOnly = Boolean(
+      updated &&
+        (updated.ack_only === true ||
+          updated.conversation_state === "listening_for_rep")
+    );
+    const hasRealContent =
+      Boolean(updated && updated.next_question) ||
+      (coachText.length > 12 && !isAckOnly);
+
+    if (!coachText || isAckOnly || !hasRealContent) {
+      // Ack-only / continuing turn: show caption briefly, skip TTS audio, keep WS open & listening
+      cv.analyser = cv.muted ? null : cv.micAnalyser;
+      cv.waveFallback = !cv.muted && !cv.micAnalyser;
+      cv.phase = cv.muted ? "muted" : cv.wsReady ? "listening" : "connecting";
+      syncCoachVoiceUi();
       return;
     }
 
@@ -2371,6 +2464,17 @@
       }
     }
 
+    const isUploadAckOnly = Boolean(
+      res &&
+        res.session &&
+        (res.session.ack_only === true ||
+          res.session.conversation_state === "listening_for_rep")
+    );
+    if (isUploadAckOnly) {
+      finishCoachSpeakingTurn(token);
+      return;
+    }
+
     const hasLegacyAudio = Boolean(res && res.audio_b64);
     if (!hasLegacyAudio && !coachText) {
       endCoachCall();
@@ -2537,7 +2641,15 @@
         </div>`
       : "";
 
-    const suggestionHtml = session.next_question
+    const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+    const lastRoleIsCoach = Boolean(lastMsg && lastMsg.role === "coach");
+    const isMidBriefing =
+      session.conversation_state === "listening_for_rep" ||
+      Boolean(session.ack_only);
+    const showSuggestionChip =
+      !isMidBriefing && lastRoleIsCoach && Boolean(session.next_question);
+
+    const suggestionHtml = showSuggestionChip
       ? `
         <button id="btn-coach-suggestion" class="suggestion-chip" type="button">
           <span class="suggestion-text"><span class="suggestion-prefix">Ask: </span>${escapeHtml(session.next_question)}</span>
@@ -2718,7 +2830,10 @@
 
     if (chatInp) chatInp.value = "";
     if (sendBtn) sendBtn.disabled = true;
-    if (sugBtn) sugBtn.disabled = true;
+    if (sugBtn) {
+      sugBtn.disabled = true;
+      sugBtn.classList.add("hidden");
+    }
 
     // Optimistic append without jumping layout
     if (thread) {
