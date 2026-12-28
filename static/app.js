@@ -62,7 +62,14 @@
     coachRenderedMsgCount: 0,
     coachVoice: {
       active: false,
-      phase: "idle", // idle | listening | thinking | speaking
+      phase: "idle", // idle | connecting | listening | thinking | speaking | muted
+      muted: false,
+      notesOpen: false,
+      notesOpenAccordion: null,
+      callStartedAt: null,
+      callTimerId: null,
+      lastRepCaption: "",
+      lastCoachCaption: "",
       stream: null,
       mediaRecorder: null,
       audioCtx: null,
@@ -589,7 +596,11 @@
     return { filledCount, html };
   }
 
-  function renderCoachInsightsAccordions(session) {
+  function renderCoachInsightsAccordions(session, opts) {
+    const idPrefix = (opts && opts.idPrefix) || "coach-acc";
+    const listId = (opts && opts.listId) || "coach-accordions";
+    const openKey = opts && "openKey" in opts ? opts.openKey : state.coachOpenAccordion;
+
     const slots = session.slots || {};
     const conv = session.conversion || { probability: 0.5, tier: "B", drivers: [], movement: 0 };
     const gaps = buildDealGapsList(slots);
@@ -650,17 +661,17 @@
     ];
 
     return `
-      <div class="accordion-list" id="coach-accordions">
+      <div class="accordion-list" id="${escapeHtml(listId)}">
         ${rows
           .map((r) => {
-            const isOpen = state.coachOpenAccordion === r.key;
+            const isOpen = openKey === r.key;
             return `
               <div class="accordion-item ${isOpen ? "open" : ""}" data-acc-key="${r.key}">
                 <button
                   type="button"
                   class="accordion-trigger"
                   aria-expanded="${isOpen ? "true" : "false"}"
-                  aria-controls="coach-acc-panel-${r.key}"
+                  aria-controls="${escapeHtml(idPrefix)}-panel-${r.key}"
                 >
                   <span class="accordion-title">${escapeHtml(r.title)}</span>
                   <span class="accordion-right">
@@ -668,7 +679,7 @@
                     ${chevronDownSvg()}
                   </span>
                 </button>
-                <div id="coach-acc-panel-${r.key}" class="accordion-panel ${isOpen ? "" : "hidden"}">
+                <div id="${escapeHtml(idPrefix)}-panel-${r.key}" class="accordion-panel ${isOpen ? "" : "hidden"}">
                   ${r.body}
                 </div>
               </div>
@@ -677,6 +688,27 @@
           .join("")}
       </div>
     `;
+  }
+
+  function bindSingleOpenAccordions(rootEl, getOpenKey, setOpenKey) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll(".accordion-item").forEach((item) => {
+      const trigger = item.querySelector(".accordion-trigger");
+      if (!trigger) return;
+      trigger.addEventListener("click", () => {
+        const key = item.dataset.accKey;
+        const nextOpen = getOpenKey() === key ? null : key;
+        setOpenKey(nextOpen);
+        rootEl.querySelectorAll(".accordion-item").forEach((other) => {
+          const openNow = other.dataset.accKey === nextOpen;
+          other.classList.toggle("open", openNow);
+          const t = other.querySelector(".accordion-trigger");
+          const p = other.querySelector(".accordion-panel");
+          if (t) t.setAttribute("aria-expanded", String(openNow));
+          if (p) p.classList.toggle("hidden", !openNow);
+        });
+      });
+    });
   }
 
   function formatMessageTime(iso) {
@@ -737,7 +769,7 @@
 
     const idleHintHtml =
       list.length <= 1
-        ? `<div id="coach-idle-hint" class="chat-idle-hint">Tap the mic to talk, or type below</div>`
+        ? `<div id="coach-idle-hint" class="chat-idle-hint">Tap Call to talk, or type below</div>`
         : "";
 
     return groupsHtml + idleHintHtml;
@@ -776,23 +808,69 @@
   }
 
   function voiceMicSvg() {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>`;
+    return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>`;
   }
 
-  function voiceOrbMicSvg() {
-    return `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>`;
+  function callMicSvg() {
+    return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>`;
   }
 
-  function voiceStopSvg() {
-    return `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg>`;
+  function callMicOffSvg() {
+    return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"></path><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>`;
   }
 
-  function renderWaveformBarsHtml() {
+  const CALL_WAVE_BAR_COUNT = 28;
+
+  function ensureCallWaveformBars() {
+    const wf = el("call-waveform");
+    if (!wf || wf.children.length === CALL_WAVE_BAR_COUNT) return;
     let html = "";
-    for (let i = 0; i < 24; i += 1) {
-      html += `<span class="wave-bar"></span>`;
+    for (let i = 0; i < CALL_WAVE_BAR_COUNT; i += 1) {
+      html += `<span class="call-wave-bar"></span>`;
     }
-    return html;
+    wf.innerHTML = html;
+  }
+
+  function formatCallDuration(ms) {
+    const totalSecs = Math.max(0, Math.floor((ms || 0) / 1000));
+    const mm = String(Math.floor(totalSecs / 60)).padStart(2, "0");
+    const ss = String(totalSecs % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  }
+
+  function getCallElapsedFormatted() {
+    const cv = state.coachVoice;
+    if (!cv.callStartedAt) return "00:00";
+    return formatCallDuration(Date.now() - cv.callStartedAt);
+  }
+
+  function updateCallTimerDisplay() {
+    const node = el("call-timer");
+    if (node) node.textContent = getCallElapsedFormatted();
+  }
+
+  function startCallTimer() {
+    const cv = state.coachVoice;
+    stopCallTimer();
+    cv.callStartedAt = Date.now();
+    updateCallTimerDisplay();
+    cv.callTimerId = setInterval(updateCallTimerDisplay, 500);
+  }
+
+  function stopCallTimer() {
+    const cv = state.coachVoice;
+    if (cv.callTimerId) {
+      clearInterval(cv.callTimerId);
+      cv.callTimerId = null;
+    }
+    cv.callStartedAt = null;
+  }
+
+  function setCallOrbLevel(level) {
+    const stage = document.querySelector("#coach-call .call-orb-stage");
+    if (stage) {
+      stage.style.setProperty("--orb-level", Math.max(0, Math.min(1, level)).toFixed(3));
+    }
   }
 
   function stopWaveformLoop() {
@@ -801,11 +879,12 @@
       cancelAnimationFrame(cv.waveRafId);
       cv.waveRafId = null;
     }
-    const wf = el("coach-voice-waveform");
+    setCallOrbLevel(0);
+    const wf = el("call-waveform");
     if (wf) {
       wf.classList.remove("is-fallback");
-      wf.querySelectorAll(".wave-bar").forEach((bar) => {
-        bar.style.transform = "scaleY(0.143)";
+      wf.querySelectorAll(".call-wave-bar").forEach((bar) => {
+        bar.style.transform = "scaleY(0.125)";
       });
     }
   }
@@ -817,37 +896,41 @@
       cv.waveRafId = null;
     }
     if (!cv.active) return;
+    ensureCallWaveformBars();
 
     const reduced = prefersReducedMotion();
     let floatBuf = null;
     let byteBuf = null;
     let freqBuf = null;
-    const BAR_COUNT = 24;
-    const MIN_SCALE = 4 / 28;
+    const BAR_COUNT = CALL_WAVE_BAR_COUNT;
+    const MIN_SCALE = 4 / 32;
 
     function tick(now) {
       if (!cv.active) {
         cv.waveRafId = null;
         return;
       }
-      const wf = el("coach-voice-waveform");
+      const wf = el("call-waveform");
       if (wf) {
         const bars = wf.children;
         const analyser = cv.analyser;
 
-        if (reduced) {
+        if (reduced || cv.phase === "muted") {
           wf.classList.remove("is-fallback");
+          setCallOrbLevel(0);
+          const scale = cv.phase === "muted" ? MIN_SCALE : 0.22;
           for (let i = 0; i < bars.length; i += 1) {
-            bars[i].style.transform = "scaleY(0.22)";
+            bars[i].style.transform = `scaleY(${scale.toFixed(3)})`;
           }
-        } else if (cv.phase === "thinking") {
+        } else if (cv.phase === "thinking" || cv.phase === "connecting") {
           wf.classList.remove("is-fallback");
+          setCallOrbLevel(0);
           const t = now * 0.004;
           for (let i = 0; i < bars.length; i += 1) {
             const centerDist = Math.abs((i - (BAR_COUNT - 1) / 2) / ((BAR_COUNT - 1) / 2));
             const env = 1 - centerDist * 0.55;
-            const wave = 0.5 + 0.5 * Math.sin(t + i * 0.45);
-            const scale = MIN_SCALE + env * wave * 0.18;
+            const wave = 0.5 + 0.5 * Math.sin(t + i * 0.42);
+            const scale = MIN_SCALE + env * wave * 0.16;
             bars[i].style.transform = `scaleY(${scale.toFixed(3)})`;
           }
         } else if (analyser) {
@@ -866,20 +949,30 @@
             analyser.getByteFrequencyData(freqBuf);
           }
           const level = Math.min(1, rms * 6.5);
+          setCallOrbLevel(cv.phase === "speaking" ? level : 0);
           const t = now * 0.009;
           for (let i = 0; i < bars.length; i += 1) {
             const norm = (i - (BAR_COUNT - 1) / 2) / ((BAR_COUNT - 1) / 2);
-            const env = Math.max(0.25, 1 - norm * norm * 0.72);
-            const binIdx = Math.min(freqBuf.length - 1, Math.floor(((i + 1) / (BAR_COUNT + 2)) * Math.min(48, freqBuf.length)));
+            const env = Math.max(0.24, 1 - norm * norm * 0.74);
+            const binIdx = Math.min(
+              freqBuf.length - 1,
+              Math.floor(((i + 1) / (BAR_COUNT + 2)) * Math.min(56, freqBuf.length))
+            );
             const freqVal = (freqBuf[binIdx] || 0) / 255;
-            const energy = Math.max(level * (0.72 + 0.28 * Math.sin(t + i * 0.7)), freqVal * 0.85);
+            const energy = Math.max(level * (0.72 + 0.28 * Math.sin(t + i * 0.65)), freqVal * 0.85);
             const scale = Math.min(1, Math.max(MIN_SCALE, MIN_SCALE + env * energy * (1 - MIN_SCALE)));
             bars[i].style.transform = `scaleY(${scale.toFixed(3)})`;
           }
         } else if (cv.waveFallback && (cv.phase === "listening" || cv.phase === "speaking")) {
           wf.classList.add("is-fallback");
+          if (cv.phase === "speaking") {
+            setCallOrbLevel(0.45 + 0.3 * Math.sin(now * 0.006));
+          } else {
+            setCallOrbLevel(0);
+          }
         } else {
           wf.classList.remove("is-fallback");
+          setCallOrbLevel(0);
           for (let i = 0; i < bars.length; i += 1) {
             bars[i].style.transform = `scaleY(${MIN_SCALE.toFixed(3)})`;
           }
@@ -908,86 +1001,185 @@
     return cv.playbackAudioCtx;
   }
 
+  function seedCallCaptionsFromSession(session) {
+    const cv = state.coachVoice;
+    const msgs = (session && session.messages) || [];
+    let lastRep = "";
+    let lastCoach = "";
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      if (!lastRep && msgs[i].role === "rep" && msgs[i].content) {
+        lastRep = msgs[i].content;
+      }
+      if (!lastCoach && msgs[i].role !== "rep" && msgs[i].content) {
+        lastCoach = msgs[i].content;
+      }
+      if (lastRep && lastCoach) break;
+    }
+    cv.lastRepCaption = lastRep;
+    cv.lastCoachCaption = lastCoach;
+  }
+
+  function syncCallIdentity() {
+    const session = state.coachSession;
+    const cust = session && session.customer;
+    const avatarEl = el("call-avatar");
+    const nameEl = el("call-customer-name");
+    const displayName = cust
+      ? [cust.name, cust.company].filter(Boolean).join(" · ")
+      : "Mera Coach";
+    if (avatarEl) {
+      avatarEl.textContent = initialOf((cust && (cust.name || cust.company)) || "M");
+    }
+    if (nameEl) {
+      nameEl.textContent = displayName;
+    }
+  }
+
+  function syncCallCaptions() {
+    const cv = state.coachVoice;
+    const repWrap = el("call-caption-rep-wrap");
+    const repEl = el("call-caption-rep");
+    const coachWrap = el("call-caption-coach-wrap");
+    const coachEl = el("call-caption-coach");
+
+    if (repWrap && repEl) {
+      const hasRep = Boolean(cv.lastRepCaption && cv.lastRepCaption.trim());
+      repWrap.classList.toggle("hidden", !hasRep);
+      repEl.textContent = hasRep ? cv.lastRepCaption.trim() : "";
+    }
+    if (coachWrap && coachEl) {
+      const hasCoach = Boolean(cv.lastCoachCaption && cv.lastCoachCaption.trim());
+      coachWrap.classList.toggle("hidden", !hasCoach);
+      coachEl.textContent = hasCoach ? cv.lastCoachCaption.trim() : "";
+    }
+  }
+
   function syncCoachVoiceUi() {
     const cv = state.coachVoice;
-    const sheet = el("coach-voice-status");
-    const statusText = el("coach-voice-status-text");
-    const hintText = el("coach-voice-hint");
-    const voiceBtn = el("btn-coach-voice");
-    const orbBtn = el("btn-coach-voice-orb");
-    const sugBtn = el("btn-coach-suggestion");
-    const composerBar = el("coach-composer-bar");
+    const callEl = el("coach-call");
+    const statusEl = el("call-status");
+    const orbBtn = el("btn-call-orb");
+    const muteBtn = el("btn-call-mute");
+    const muteLbl = el("call-mute-label");
 
-    if (sheet) {
-      sheet.classList.toggle("is-open", Boolean(cv.active));
-      sheet.dataset.active = cv.active ? "true" : "false";
-      sheet.dataset.phase = cv.phase || "idle";
-      sheet.setAttribute("aria-hidden", cv.active ? "false" : "true");
+    if (callEl) {
+      callEl.classList.toggle("hidden", !cv.active);
+      callEl.dataset.phase = cv.phase || "connecting";
     }
-    if (sugBtn) {
-      sugBtn.classList.toggle("hidden", Boolean(cv.active));
+    document.body.classList.toggle("in-voice-call", Boolean(cv.active));
+
+    if (statusEl) {
+      if (cv.phase === "connecting") statusEl.textContent = "Connecting…";
+      else if (cv.phase === "listening") statusEl.textContent = "Listening…";
+      else if (cv.phase === "thinking") statusEl.textContent = "Thinking…";
+      else if (cv.phase === "speaking") statusEl.textContent = "Speaking…";
+      else if (cv.phase === "muted") statusEl.textContent = "Muted";
+      else statusEl.textContent = "";
     }
-    if (composerBar) {
-      composerBar.classList.toggle("hidden", Boolean(cv.active));
-    }
-    if (statusText) {
-      if (cv.phase === "listening") statusText.textContent = "Listening…";
-      else if (cv.phase === "thinking") statusText.textContent = "Thinking…";
-      else if (cv.phase === "speaking") statusText.textContent = "Speaking…";
-      else statusText.textContent = "";
-    }
-    if (hintText) {
-      if (cv.phase === "listening") hintText.textContent = "Speak now";
-      else if (cv.phase === "thinking") hintText.textContent = "Working on your reply";
-      else if (cv.phase === "speaking") hintText.textContent = "Tap the orb to interrupt";
-      else hintText.textContent = "";
-    }
+
     if (orbBtn) {
-      orbBtn.disabled = !cv.active || cv.phase === "thinking";
+      orbBtn.disabled = !cv.active || cv.phase === "thinking" || cv.phase === "connecting";
       if (cv.phase === "speaking") {
-        orbBtn.setAttribute("aria-label", "Tap the orb to interrupt");
-        orbBtn.setAttribute("title", "Tap the orb to interrupt");
+        orbBtn.setAttribute("aria-label", "Interrupt coach and speak");
+        orbBtn.setAttribute("title", "Tap to interrupt");
       } else if (cv.phase === "listening") {
         orbBtn.setAttribute("aria-label", "Stop listening and send");
-        orbBtn.setAttribute("title", "Stop listening and send");
-      } else {
+        orbBtn.setAttribute("title", "Tap to send now");
+      } else if (cv.phase === "muted") {
+        orbBtn.setAttribute("aria-label", "Unmute microphone");
+        orbBtn.setAttribute("title", "Tap to unmute");
+      } else if (cv.phase === "thinking") {
         orbBtn.setAttribute("aria-label", "Coach is thinking");
         orbBtn.setAttribute("title", "Thinking…");
-      }
-    }
-    if (voiceBtn) {
-      voiceBtn.classList.remove("is-listening", "is-thinking", "is-speaking");
-      if (!cv.active || cv.phase === "idle") {
-        voiceBtn.innerHTML = voiceMicSvg();
-        voiceBtn.disabled = false;
-        voiceBtn.setAttribute("aria-label", "Start voice conversation");
-        voiceBtn.setAttribute("title", "Start voice conversation");
-      } else if (cv.phase === "listening") {
-        voiceBtn.classList.add("is-listening");
-        voiceBtn.innerHTML = voiceStopSvg();
-        voiceBtn.disabled = false;
-        voiceBtn.setAttribute("aria-label", "Stop listening and send");
-        voiceBtn.setAttribute("title", "Stop listening and send");
-      } else if (cv.phase === "thinking") {
-        voiceBtn.classList.add("is-thinking");
-        voiceBtn.innerHTML = voiceStopSvg();
-        voiceBtn.disabled = true;
-        voiceBtn.setAttribute("aria-label", "Coach is thinking");
-        voiceBtn.setAttribute("title", "Thinking…");
-      } else if (cv.phase === "speaking") {
-        voiceBtn.classList.add("is-speaking");
-        voiceBtn.innerHTML = voiceMicSvg();
-        voiceBtn.disabled = false;
-        voiceBtn.setAttribute("aria-label", "Interrupt coach and speak");
-        voiceBtn.setAttribute("title", "Interrupt and speak");
+      } else {
+        orbBtn.setAttribute("aria-label", "Connecting voice call");
+        orbBtn.setAttribute("title", "Connecting…");
       }
     }
 
+    if (muteBtn) {
+      muteBtn.classList.toggle("is-muted", Boolean(cv.muted));
+      muteBtn.setAttribute("aria-pressed", String(Boolean(cv.muted)));
+      muteBtn.setAttribute("aria-label", cv.muted ? "Unmute microphone" : "Mute microphone");
+      muteBtn.setAttribute("title", cv.muted ? "Unmute microphone" : "Mute microphone");
+      muteBtn.innerHTML = cv.muted ? callMicOffSvg() : callMicSvg();
+    }
+    if (muteLbl) {
+      muteLbl.textContent = cv.muted ? "Unmute" : "Mute";
+    }
+
+    syncCallCaptions();
+
     if (cv.active) {
-      startWaveformLoop();
+      if (!cv.waveRafId) startWaveformLoop();
     } else {
       stopWaveformLoop();
     }
+  }
+
+  function renderCallNotesSheet() {
+    const body = el("call-notes-body");
+    const session = state.coachSession;
+    if (!body || !session) return;
+
+    const conv = session.conversion || { probability: 0.5, tier: "B", drivers: [], movement: 0 };
+    const sched = session.scheduled;
+    const bookedStripHtml =
+      sched && sched.start
+        ? `<div class="booked-strip">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+            <span>Meeting booked · ${escapeHtml(formatBookedDateTime(sched.start))}</span>
+          </div>`
+        : "";
+
+    body.innerHTML = `
+      ${bookedStripHtml}
+      ${renderWinChanceHtml({
+        probability: conv.probability,
+        tier: conv.tier,
+        movement: conv.movement,
+      })}
+      ${renderCoachInsightsAccordions(session, {
+        idPrefix: "call-notes-acc",
+        listId: "call-notes-accordions",
+        openKey: state.coachVoice.notesOpenAccordion,
+      })}
+      <div class="call-notes-actions">
+        <button id="btn-call-notes-book" class="btn btn-primary" type="button">Book meeting</button>
+        <button id="btn-call-notes-save" class="btn btn-secondary" type="button">Save note</button>
+      </div>
+    `;
+
+    bindSingleOpenAccordions(
+      el("call-notes-accordions"),
+      () => state.coachVoice.notesOpenAccordion,
+      (key) => {
+        state.coachVoice.notesOpenAccordion = key;
+      }
+    );
+
+    const bookBtn = el("btn-call-notes-book");
+    if (bookBtn) bookBtn.addEventListener("click", openScheduleSheet);
+    const saveBtn = el("btn-call-notes-save");
+    if (saveBtn) saveBtn.addEventListener("click", saveCoachPrivateNote);
+  }
+
+  function openCallNotesSheet() {
+    if (!state.coachSession) return;
+    state.coachVoice.notesOpen = true;
+    renderCallNotesSheet();
+    const sheet = el("call-notes-sheet");
+    if (sheet) {
+      sheet.classList.remove("hidden");
+      const closeBtn = el("btn-call-notes-close");
+      if (closeBtn) closeBtn.focus();
+    }
+  }
+
+  function closeCallNotesSheet() {
+    state.coachVoice.notesOpen = false;
+    const sheet = el("call-notes-sheet");
+    if (sheet) sheet.classList.add("hidden");
   }
 
   function cleanupCoachVoiceMedia() {
@@ -1064,7 +1256,11 @@
     cv.turnToken += 1;
     cv.active = false;
     cv.phase = "idle";
+    cv.muted = false;
     cv.waveFallback = false;
+
+    stopCallTimer();
+    closeCallNotesSheet();
 
     if (cv.abortController) {
       try {
@@ -1093,6 +1289,82 @@
     cleanupCoachVoiceMedia();
     cv.analyser = null;
     syncCoachVoiceUi();
+  }
+
+  function openCoachCall() {
+    if (!state.coachSession || !state.coachSession.session_id) {
+      showToast("Pick a customer first", true);
+      return;
+    }
+    const cv = state.coachVoice;
+    if (cv.active) return;
+
+    toggleRepPopover(false);
+    closeScheduleSheet();
+    closeCallNotesSheet();
+
+    cv.active = true;
+    cv.muted = false;
+    cv.phase = "connecting";
+    cv.notesOpenAccordion = null;
+    seedCallCaptionsFromSession(state.coachSession);
+    syncCallIdentity();
+    ensureCallWaveformBars();
+    startCallTimer();
+    syncCoachVoiceUi();
+
+    startVoiceTurn();
+  }
+
+  function endCoachCall(opts) {
+    const showEndedToast = Boolean(opts && opts.showEndedToast);
+    const durationText = getCallElapsedFormatted();
+    const wasActive = state.coachVoice.active;
+    stopCoachVoice();
+    if (wasActive && showEndedToast) {
+      showToast(`Call ended · ${durationText}`);
+    }
+  }
+
+  function toggleCallMute() {
+    const cv = state.coachVoice;
+    if (!cv.active) return;
+
+    if (!cv.muted) {
+      cv.muted = true;
+      if (cv.resumeTimerId) {
+        clearTimeout(cv.resumeTimerId);
+        cv.resumeTimerId = null;
+      }
+      if (cv.phase === "listening" || cv.phase === "connecting") {
+        cv.turnToken += 1;
+        const rec = cv.mediaRecorder;
+        cv.mediaRecorder = null;
+        if (rec && rec.state !== "inactive") {
+          try {
+            rec.onstop = null;
+            rec.ondataavailable = null;
+            rec.stop();
+          } catch (_e) {
+            // ignore recorder stop errors
+          }
+        }
+        cleanupCoachVoiceMedia();
+        cv.phase = "muted";
+      } else if (cv.phase === "speaking") {
+        stopCoachAudioPlayback();
+        cv.phase = "muted";
+      }
+      syncCoachVoiceUi();
+      return;
+    }
+
+    cv.muted = false;
+    if (cv.phase === "muted") {
+      startVoiceTurn();
+    } else {
+      syncCoachVoiceUi();
+    }
   }
 
   function pickVoiceMimeType() {
@@ -1129,36 +1401,52 @@
       showToast("Pick a customer first", true);
       return;
     }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showToast("Microphone capture unavailable in this browser.", true);
-      stopCoachVoice();
+
+    const cv = state.coachVoice;
+    if (!cv.active) {
+      openCoachCall();
+      return;
+    }
+    if (cv.muted) {
+      cv.phase = "muted";
+      syncCoachVoiceUi();
       return;
     }
 
-    const cv = state.coachVoice;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Microphone capture unavailable in this browser.", true);
+      cv.muted = true;
+      cv.phase = "muted";
+      syncCoachVoiceUi();
+      return;
+    }
+
     stopCoachAudioPlayback();
     cleanupCoachVoiceMedia();
 
     const token = ++cv.turnToken;
-    cv.active = true;
-    cv.phase = "listening";
+    if (cv.phase !== "connecting") {
+      cv.phase = "listening";
+    }
     syncCoachVoiceUi();
 
     let stream = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
-      if (token !== cv.turnToken) return;
+      if (token !== cv.turnToken || !cv.active) return;
       const msg =
         err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
           ? "Microphone permission not granted."
           : (err && err.message) || "Could not access microphone.";
       showToast(msg, true);
-      stopCoachVoice();
+      cv.muted = true;
+      cv.phase = "muted";
+      syncCoachVoiceUi();
       return;
     }
 
-    if (!cv.active || token !== cv.turnToken) {
+    if (!cv.active || cv.muted || token !== cv.turnToken) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -1181,12 +1469,15 @@
     recorder.onstop = async () => {
       cleanupCoachVoiceMedia();
       if (cv.mediaRecorder === recorder) cv.mediaRecorder = null;
-      if (!cv.active || token !== cv.turnToken) return;
+      if (!cv.active || cv.muted || token !== cv.turnToken) return;
 
       const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
       if (!blob.size) {
-        showToast("No audio captured. Tap mic to try again.", true);
-        stopCoachVoice();
+        showToast("Didn't catch that — listening again…");
+        cv.resumeTimerId = setTimeout(() => {
+          cv.resumeTimerId = null;
+          if (cv.active && !cv.muted && token === cv.turnToken) startVoiceTurn();
+        }, 500);
         return;
       }
 
@@ -1215,7 +1506,7 @@
         let silenceSince = null;
 
         cv.vadTimerId = setInterval(() => {
-          if (!cv.active || token !== cv.turnToken || !recorder || recorder.state !== "recording") {
+          if (!cv.active || cv.muted || token !== cv.turnToken || !recorder || recorder.state !== "recording") {
             return;
           }
           const rms = computeAnalyserRms(analyser, floatBuf, byteBuf);
@@ -1242,7 +1533,7 @@
     }
 
     cv.maxTimerId = setTimeout(() => {
-      if (cv.active && token === cv.turnToken && recorder && recorder.state === "recording") {
+      if (cv.active && !cv.muted && token === cv.turnToken && recorder && recorder.state === "recording") {
         try {
           recorder.stop();
         } catch (_e) {
@@ -1253,9 +1544,13 @@
 
     try {
       recorder.start();
+      cv.phase = "listening";
+      syncCoachVoiceUi();
     } catch (err) {
       showToast((err && err.message) || "Could not start recording.", true);
-      stopCoachVoice();
+      cv.muted = true;
+      cv.phase = "muted";
+      syncCoachVoiceUi();
     }
   }
 
@@ -1270,7 +1565,6 @@
     cv.analyser = null;
     cv.waveFallback = false;
     syncCoachVoiceUi();
-    appendCoachThinkingBubble();
 
     const fd = new FormData();
     fd.append("audio", blob, "note.webm");
@@ -1291,35 +1585,59 @@
       );
     } catch (err) {
       if (cv.abortController === controller) cv.abortController = null;
-      removeCoachThinkingBubble();
       if (err && err.name === "AbortError") return;
       if (token !== cv.turnToken || !cv.active) return;
       const msg = (err && err.message) || "Voice conversation failed.";
-      // Silence / no speech captured: keep the conversation going instead of exiting voice mode
       if (/empty text|no speech|didn't catch/i.test(msg)) {
         showToast("Didn't catch that — listening again…");
+        if (cv.muted) {
+          cv.phase = "muted";
+          syncCoachVoiceUi();
+          return;
+        }
         cv.resumeTimerId = setTimeout(() => {
           cv.resumeTimerId = null;
-          if (cv.active && token === cv.turnToken) startVoiceTurn();
+          if (cv.active && !cv.muted && token === cv.turnToken) startVoiceTurn();
         }, 600);
         return;
       }
       showToast(msg, true);
-      stopCoachVoice();
+      if (cv.muted) {
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+      } else {
+        endCoachCall();
+      }
       return;
     }
 
     if (cv.abortController === controller) cv.abortController = null;
     if (token !== cv.turnToken || !cv.active) return;
 
-    removeCoachThinkingBubble();
+    if (res && res.transcript) {
+      cv.lastRepCaption = res.transcript;
+      syncCallCaptions();
+    }
+
     if (res && res.session) {
       state.coachSession = res.session;
+      const msgs = res.session.messages || [];
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        if (msgs[i].role !== "rep" && msgs[i].content) {
+          cv.lastCoachCaption = msgs[i].content;
+          break;
+        }
+      }
+      syncCallIdentity();
+      syncCallCaptions();
       renderCoachSession(res.session, { scrollLatest: true });
+      if (cv.notesOpen) {
+        renderCallNotesSheet();
+      }
     }
 
     if (!res || !res.audio_b64) {
-      stopCoachVoice();
+      endCoachCall();
       showToast("Voice reply unavailable — continuing in text");
       return;
     }
@@ -1329,7 +1647,7 @@
     const audio = new Audio(`data:${mime};base64,${res.audio_b64}`);
     cv.audioEl = audio;
 
-    // Attach shared AudioContext analyser to animate waveform from live reply audio
+    // Attach shared AudioContext analyser to animate waveform + orb rings from live reply audio
     const playbackCtx = getSharedPlaybackAudioCtx();
     cv.waveFallback = true;
     if (playbackCtx) {
@@ -1354,9 +1672,14 @@
     audio.onended = () => {
       stopCoachAudioPlayback();
       if (!cv.active || token !== cv.turnToken) return;
+      if (cv.muted) {
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+        return;
+      }
       cv.resumeTimerId = setTimeout(() => {
         cv.resumeTimerId = null;
-        if (cv.active && token === cv.turnToken) {
+        if (cv.active && !cv.muted && token === cv.turnToken) {
           startVoiceTurn();
         }
       }, 200);
@@ -1366,7 +1689,12 @@
       stopCoachAudioPlayback();
       if (!cv.active || token !== cv.turnToken) return;
       showToast("Could not play voice reply.", true);
-      stopCoachVoice();
+      if (cv.muted) {
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+      } else {
+        startVoiceTurn();
+      }
     };
 
     try {
@@ -1375,17 +1703,20 @@
       stopCoachAudioPlayback();
       if (!cv.active || token !== cv.turnToken) return;
       showToast((err && err.message) || "Audio playback blocked.", true);
-      stopCoachVoice();
+      if (cv.muted) {
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+      } else {
+        startVoiceTurn();
+      }
     }
   }
 
-  function handleCoachVoiceButtonClick() {
-    if (!state.coachSession || !state.coachSession.session_id) {
-      showToast("Pick a customer first", true);
-      return;
-    }
+  function handleCallOrbClick() {
     const cv = state.coachVoice;
-    if (!cv.active || cv.phase === "idle") {
+    if (!cv.active) return;
+    if (cv.muted || cv.phase === "muted") {
+      cv.muted = false;
       startVoiceTurn();
       return;
     }
@@ -1401,7 +1732,7 @@
         try {
           cv.mediaRecorder.stop();
         } catch (_e) {
-          stopCoachVoice();
+          // ignore stop errors
         }
       }
     }
@@ -1491,6 +1822,14 @@
         </div>
 
         <div class="coach-chat-area">
+          ${msgs.length <= 1 ? `
+            <div class="desktop-call-banner">
+              <button id="btn-coach-voice-desktop" class="btn btn-secondary desktop-call-btn" type="button" aria-label="Start voice call">
+                ${voiceMicSvg()}
+                <span>Start voice call</span>
+              </button>
+            </div>
+          ` : ""}
           <div id="coach-chat-thread" class="chat-thread" aria-live="polite">
             ${renderCoachMessagesHtml(msgs, animateFrom)}
           </div>
@@ -1498,31 +1837,10 @@
           <div class="composer-dock">
             <div class="composer-dock-inner">
               ${suggestionHtml}
-              <div id="coach-voice-status" class="voice-sheet-wrap" data-phase="idle" data-active="false" aria-hidden="true">
-                <div class="voice-sheet-inner">
-                  <div class="voice-sheet-card" role="status" aria-live="polite">
-                    <button id="btn-coach-voice-end" class="coach-voice-end-btn voice-sheet-end" type="button">End</button>
-                    <div class="voice-sheet-body">
-                      <button id="btn-coach-voice-orb" class="voice-orb-btn" type="button" aria-label="Voice control">
-                        <span class="orb-ring orb-ring-1" aria-hidden="true"></span>
-                        <span class="orb-ring orb-ring-2" aria-hidden="true"></span>
-                        <span class="orb-conic" aria-hidden="true"></span>
-                        <span class="voice-orb-core" aria-hidden="true">${voiceOrbMicSvg()}</span>
-                      </button>
-                      <div id="coach-voice-waveform" class="voice-waveform" aria-hidden="true">
-                        ${renderWaveformBarsHtml()}
-                      </div>
-                      <div class="voice-state-block">
-                        <div id="coach-voice-status-text" class="voice-state-line">Listening…</div>
-                        <div id="coach-voice-hint" class="voice-state-hint">Speak now</div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
               <div id="coach-composer-bar" class="composer-bar">
-                <button id="btn-coach-voice" class="composer-voice-btn" type="button" aria-label="Start voice conversation" title="Start voice conversation">
+                <button id="btn-coach-voice" class="composer-call-btn" type="button" aria-label="Start voice call" title="Start voice call">
                   ${voiceMicSvg()}
+                  <span>Call</span>
                 </button>
                 <button id="btn-open-schedule" class="composer-tool-btn" type="button" aria-label="Book meeting" title="Book meeting">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1581,26 +1899,13 @@
     }
 
     // Accordions (single open at a time)
-    const accRoot = el("coach-accordions");
-    if (accRoot) {
-      accRoot.querySelectorAll(".accordion-item").forEach((item) => {
-        const trigger = item.querySelector(".accordion-trigger");
-        if (!trigger) return;
-        trigger.addEventListener("click", () => {
-          const key = item.dataset.accKey;
-          const willOpen = state.coachOpenAccordion !== key;
-          state.coachOpenAccordion = willOpen ? key : null;
-          accRoot.querySelectorAll(".accordion-item").forEach((other) => {
-            const openNow = other.dataset.accKey === state.coachOpenAccordion;
-            other.classList.toggle("open", openNow);
-            const t = other.querySelector(".accordion-trigger");
-            const p = other.querySelector(".accordion-panel");
-            if (t) t.setAttribute("aria-expanded", String(openNow));
-            if (p) p.classList.toggle("hidden", !openNow);
-          });
-        });
-      });
-    }
+    bindSingleOpenAccordions(
+      el("coach-accordions"),
+      () => state.coachOpenAccordion,
+      (key) => {
+        state.coachOpenAccordion = key;
+      }
+    );
 
     const sugBtn = el("btn-coach-suggestion");
     if (sugBtn && state.coachSession && state.coachSession.next_question) {
@@ -1623,17 +1928,12 @@
 
     const voiceBtn = el("btn-coach-voice");
     if (voiceBtn) {
-      voiceBtn.addEventListener("click", handleCoachVoiceButtonClick);
+      voiceBtn.addEventListener("click", openCoachCall);
     }
 
-    const voiceOrbBtn = el("btn-coach-voice-orb");
-    if (voiceOrbBtn) {
-      voiceOrbBtn.addEventListener("click", handleCoachVoiceButtonClick);
-    }
-
-    const voiceEndBtn = el("btn-coach-voice-end");
-    if (voiceEndBtn) {
-      voiceEndBtn.addEventListener("click", stopCoachVoice);
+    const desktopVoiceBtn = el("btn-coach-voice-desktop");
+    if (desktopVoiceBtn) {
+      desktopVoiceBtn.addEventListener("click", openCoachCall);
     }
 
     const schedBtn = el("btn-open-schedule");
@@ -1755,6 +2055,9 @@
       state.coachSession = res.session;
       closeScheduleSheet();
       renderCoachSession(res.session);
+      if (state.coachVoice.notesOpen) {
+        renderCallNotesSheet();
+      }
       showToast("Meeting booked");
     } catch (err) {
       showToast(err.message || "Could not book meeting.", true);
@@ -1768,20 +2071,27 @@
 
   async function saveCoachPrivateNote() {
     if (!state.coachSession) return;
-    const btn = el("btn-coach-save-note");
-    if (btn) btn.disabled = true;
+    const btns = [el("btn-coach-save-note"), el("btn-call-notes-save")].filter(Boolean);
+    btns.forEach((b) => {
+      b.disabled = true;
+    });
     try {
       const res = await apiJson(
         `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/save-note`,
         { method: "POST" }
       );
       state.coachSession = res.session;
+      if (state.coachVoice.notesOpen) {
+        renderCallNotesSheet();
+      }
       showToast("Private note saved to CRM");
       refreshStatsSilent();
     } catch (err) {
       showToast(err.message || "Could not save private note.", true);
     } finally {
-      if (btn) btn.disabled = false;
+      btns.forEach((b) => {
+        b.disabled = false;
+      });
     }
   }
 
@@ -2764,7 +3074,27 @@
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         toggleRepPopover(false);
-        closeScheduleSheet();
+        const schedBackdrop = el("schedule-sheet-backdrop");
+        if (schedBackdrop && !schedBackdrop.classList.contains("hidden")) {
+          closeScheduleSheet();
+        } else if (state.coachVoice.notesOpen) {
+          closeCallNotesSheet();
+        }
+      }
+    });
+
+    // Voice Call overlay controls
+    ensureCallWaveformBars();
+    el("btn-call-minimize").addEventListener("click", () => endCoachCall());
+    el("btn-call-end").addEventListener("click", () => endCoachCall({ showEndedToast: true }));
+    el("btn-call-mute").addEventListener("click", toggleCallMute);
+    el("btn-call-orb").addEventListener("click", handleCallOrbClick);
+    el("btn-call-notes").addEventListener("click", openCallNotesSheet);
+    el("btn-call-notes-bottom").addEventListener("click", openCallNotesSheet);
+    el("btn-call-notes-close").addEventListener("click", closeCallNotesSheet);
+    el("call-notes-sheet").addEventListener("click", (ev) => {
+      if (ev.target === el("call-notes-sheet")) {
+        closeCallNotesSheet();
       }
     });
 
