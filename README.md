@@ -10,7 +10,8 @@ A field rep talks for 30–60 seconds (or types a quick note) after a customer m
 - **Backend**: Python 3.12+, FastAPI, Uvicorn, SQLite (`data/app.db`, WAL mode)
 - **AI Layer**:
   - LLM (provider-agnostic): any OpenAI-compatible `/chat/completions` endpoint via `FALLBACK_BASE_URL` / `FALLBACK_MODEL` / `FALLBACK_API_KEY` — **DeepSeek is the default** (`https://api.deepseek.com` / `deepseek-chat`), also works with OpenAI, Groq, OpenRouter, Together, Ollama. With no keys at all it falls back to a deterministic offline rule engine (`local`).
-  - Speech-to-text: OpenAI-compatible `/audio/transcriptions` via `STT_API_KEY` / `STT_BASE_URL` / `STT_MODEL` (Groq Whisper default or OpenAI Whisper). When `STT_API_KEY` is unset, the mic button automatically uses browser Web Speech dictation into the note box (Chrome/Edge).
+  - Speech-to-text: **Sarvam Saaras v4** (`SARVAM_API_KEY`, `saaras:v4`, with automatic 25s ffmpeg chunking for recordings over 30s) first; falls back to OpenAI-compatible `/audio/transcriptions` via `STT_API_KEY` / `STT_BASE_URL` / `STT_MODEL` (Groq Whisper default or OpenAI Whisper). When neither is set, the Log tab mic automatically uses browser Web Speech dictation into the note box (Chrome/Edge).
+  - Text-to-speech: **Sarvam Bulbul v4 Flash** (`SARVAM_API_KEY`, `bulbul:v4-flash`, MP3 output) for spoken coach replies in hands-free voice conversation mode.
   - Enrichment: Apollo.io (`APOLLO_API_KEY`) with 30-day SQLite cache, automatically falling back to `mock-apollo` seeded Indian B2B profiles
 - **ML Conversion Scoring**: `scikit-learn` `GradientBoostingClassifier` trained on `data/history_deals.csv` → `app/model.joblib` (committed and regenerated during `docker build` via `scripts/train.py`, with heuristic fallback if absent)
 - **Frontend**: Mobile-first (`390×844` and `1280×800`) clean light 3-tab vanilla HTML/CSS/JS SPA served at `/` (zero build step, zero external CDNs)
@@ -58,7 +59,12 @@ All configuration is read through `app/config.py` (see `.env.example`):
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3012` | HTTP listen port |
-| `STT_API_KEY` | *(unset)* | Enables server `/api/voice` audio transcription via Groq Whisper or OpenAI Whisper (when unset, the mic uses browser Web Speech dictation) |
+| `SARVAM_API_KEY` | *(unset)* | Enables **Sarvam Saaras v4** STT (`sarvam-saaras`) and **Sarvam Bulbul v4 Flash** TTS (`sarvam-bulbul`) for hands-free Coach voice conversations and `/api/voice` |
+| `STT_LANGUAGE` | `en-IN` | Sarvam STT language code (`en-IN`, `hi-IN`, or `unknown` for auto-detect) |
+| `TTS_MODEL` | `bulbul:v4-flash` | Sarvam TTS model name |
+| `TTS_SPEAKER` | `simran_en_customer` | Sarvam TTS voice speaker name |
+| `TTS_LANGUAGE` | `en-IN` | Sarvam TTS language code |
+| `STT_API_KEY` | *(unset)* | Fallback server `/api/voice` audio transcription via Groq Whisper or OpenAI Whisper when `SARVAM_API_KEY` is unset (when both are unset, Log mic uses browser Web Speech dictation) |
 | `STT_BASE_URL` | `https://api.groq.com/openai/v1` | Base URL for OpenAI-compatible `/audio/transcriptions` |
 | `STT_MODEL` | `whisper-large-v3-turbo` | Whisper model name for `/api/voice` |
 | `FALLBACK_API_KEY` | *(unset)* | Key for the OpenAI-compatible LLM (DeepSeek default; also OpenAI/Groq/OpenRouter/Together/Ollama) — falls back to local rules when unset or unreachable |
@@ -67,6 +73,15 @@ All configuration is read through `app/config.py` (see `.env.example`):
 | `APOLLO_API_KEY` | *(unset)* | Enables live Apollo.io enrichment (uses `mock-apollo` when unset) |
 | `DB_PATH` | `data/app.db` | SQLite database file path |
 | `MODEL_PATH` | `app/model.joblib` | Trained `joblib` model bundle path |
+
+### Health Engines (`/api/health`)
+
+`GET /api/health` reports the active engines under `engines` without exposing keys:
+
+- `llm`: detected provider (`deepseek`, `openai`, `groq`, `openrouter`, `together`, `fireworks`, `ollama`, `fallback`) or `local`
+- `stt`: `sarvam-saaras` when `SARVAM_API_KEY` is set, else `groq-whisper` / `openai-whisper` / `whisper` when `STT_API_KEY` is set, else `none`
+- `tts`: `sarvam-bulbul` when `SARVAM_API_KEY` is set, else `none`
+- `enrich`: `apollo` when `APOLLO_API_KEY` is set, else `mock-apollo`
 
 ---
 
@@ -148,6 +163,20 @@ GroundVoice ships a clean, light, mobile-first single-page app built with vanill
 
 ---
 
+## Voice conversation
+
+The **Coach** tab supports hands-free, multi-turn voice conversations powered by **Sarvam Saaras v4** (STT) and **Sarvam Bulbul v4 Flash** (TTS), keeping the existing DeepSeek / local LLM for deal coaching.
+
+- **How to start**: Pick a customer (or open an existing session) in the **Coach** tab, then tap the green circular **mic button** on the left side of the composer bar. A compact status pill appears above the composer showing `Listening…`, `Thinking…`, or `Speaking…` with an **End** button.
+- **What happens each turn**:
+  1. **Listening…** — The browser records your voice and monitors audio levels with WebAudio VAD (starts detecting speech above RMS `0.02`, automatically stops after `1.2 s` of silence, with a `25 s` safety cap). Tapping the stop button while listening sends immediately.
+  2. **Thinking…** — Audio is posted to `POST /api/coach/{session_id}/voice`, transcribed with Sarvam Saaras v4 (recordings longer than 30 s are automatically chunked into 25 s mono 16 kHz WAV segments via `ffmpeg`), passed through `coach.reply` for slot extraction and live conversion scoring, and synthesized into MP3 speech with Sarvam Bulbul v4 Flash.
+  3. **Speaking…** — Both the rep transcript and coach reply render as normal chat bubbles, the coach's reply plays out loud, and 300 ms after playback finishes the app automatically starts listening for your next turn. If TTS is unavailable, the reply still appears in text and voice mode exits cleanly.
+- **Barge-in & stopping**: Tap the mic button while the coach is **Speaking…** to interrupt playback immediately and speak your next turn. Tap **End** (or switch tabs, go back, or send a typed message) to stop audio, release the microphone, and exit voice mode.
+- **Estimated Sarvam API costs**: STT **₹0.49/min** (`saaras:v4`) + TTS **₹2 / 1,000 chars** (`bulbul:v4-flash`).
+
+---
+
 ## Sales Coach API Endpoints
 
 | Method | Path | Purpose |
@@ -156,8 +185,10 @@ GroundVoice ships a clean, light, mobile-first single-page app built with vanill
 | `POST` | `/api/coach/start` | Start a session (`{customer_id?, rep?}`) and return full session payload |
 | `GET` | `/api/coach/{session_id}` | Fetch persisted session state |
 | `POST` | `/api/coach/{session_id}/reply` | Send rep message (`{message}`), extract slot updates, re-score conversion, and get coach reply |
+| `POST` | `/api/coach/{session_id}/voice` | Multipart voice turn (`audio`, optional `rep`): transcribe → coach reply → TTS MP3 (`transcript`, `session`, `audio_b64`, `mime`) |
 | `POST` | `/api/coach/{session_id}/schedule` | Book a meeting (`{start, title?, attendees?}`) into `events` & `activities` |
 | `POST` | `/api/coach/{session_id}/save-note` | Persist the session's private notes into CRM `notes` |
+| `POST` | `/api/tts` | Standalone text-to-speech (`{text, language?}`) returning `{audio_b64, mime}` (`501` if `SARVAM_API_KEY` is unset) |
 
 ---
 

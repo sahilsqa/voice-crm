@@ -31,6 +31,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     db_file = tmp_path / "test_app.db"
     monkeypatch.setenv("DB_PATH", str(db_file))
     monkeypatch.setenv("AUTO_SEED", "0")
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
     monkeypatch.delenv("STT_API_KEY", raising=False)
     monkeypatch.delenv("STT_BASE_URL", raising=False)
     monkeypatch.delenv("STT_MODEL", raising=False)
@@ -50,6 +51,7 @@ def test_health_and_customer_search(client: TestClient) -> None:
     assert body["engines"] == {
         "llm": "local",
         "stt": "none",
+        "tts": "none",
         "enrich": "mock-apollo",
     }
     assert body["model_loaded"] is True

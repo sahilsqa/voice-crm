@@ -152,3 +152,8 @@ class CoachScheduleRequest(BaseModel):
     start: str
     title: str | None = None
     attendees: str | None = None
+
+
+class TTSRequest(BaseModel):
+    text: str
+    language: str | None = None

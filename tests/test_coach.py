@@ -23,6 +23,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     db_file = tmp_path / "test_coach.db"
     monkeypatch.setenv("DB_PATH", str(db_file))
     monkeypatch.setenv("AUTO_SEED", "0")
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
     monkeypatch.delenv("STT_API_KEY", raising=False)
     monkeypatch.delenv("FALLBACK_API_KEY", raising=False)
     monkeypatch.delenv("APOLLO_API_KEY", raising=False)

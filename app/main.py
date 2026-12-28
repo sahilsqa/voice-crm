@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import inspect
 import json
+import logging
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -14,7 +16,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app import coach, crm, llm, planner, predict, prep, stt
+from app import coach, crm, llm, planner, predict, prep, stt, tts
 from app.config import BASE_DIR, detect_engines, get_db_path, get_port
 from app.db import get_conn, init_db, row_to_dict
 from app.models import (
@@ -24,8 +26,10 @@ from app.models import (
     ConfirmPlanRequest,
     NoteRequest,
     PrepBrief,
+    TTSRequest,
 )
 
+logger = logging.getLogger("groundvoice.api")
 STATIC_DIR = BASE_DIR / "static"
 
 
@@ -118,6 +122,21 @@ async def voice_to_plan(
 
     plan = planner.build_plan(transcript=transcript, rep=rep)
     return {"transcript": transcript, "plan": plan}
+
+
+@app.post("/api/tts")
+def text_to_speech(req: TTSRequest) -> Any:
+    try:
+        audio_bytes = tts.synthesize(req.text, language=req.language)
+    except tts.TTSUnavailableError as exc:
+        return JSONResponse(status_code=501, content={"ok": False, "detail": str(exc)})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+        "mime": "audio/mpeg",
+    }
 
 
 @app.post("/api/note")
@@ -263,6 +282,54 @@ def coach_reply(session_id: str, req: CoachReplyRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/coach/{session_id}/voice")
+async def coach_voice_turn(
+    session_id: str,
+    audio: UploadFile = File(...),
+    rep: str = Form(default="Priya"),
+) -> Any:
+    _ = rep
+    audio_bytes = await audio.read()
+    try:
+        transcript = stt.transcribe(audio_bytes, mime=audio.content_type or "audio/webm")
+    except stt.STTUnavailableError as exc:
+        return JSONResponse(status_code=501, content={"ok": False, "detail": str(exc)})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not transcript.strip():
+        raise HTTPException(status_code=400, detail="Audio transcription returned empty text.")
+
+    try:
+        session = coach.reply(session_id=session_id, message=transcript)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    coach_text = ""
+    for msg in reversed(session.get("messages") or []):
+        if msg.get("role") == "coach" and msg.get("content"):
+            coach_text = str(msg["content"]).strip()
+            break
+
+    audio_b64: str | None = None
+    if coach_text:
+        try:
+            mp3_bytes = tts.synthesize(coach_text)
+            audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
+        except Exception as exc:
+            logger.warning("TTS synthesis failed for session %s: %s", session_id, exc)
+            audio_b64 = None
+
+    return {
+        "transcript": transcript,
+        "session": session,
+        "audio_b64": audio_b64,
+        "mime": "audio/mpeg",
+    }
 
 
 @app.post("/api/coach/{session_id}/schedule")

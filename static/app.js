@@ -58,6 +58,19 @@
     coachBusy: false,
     coachOpenAccordion: null,
     coachSearchSeq: 0,
+    coachVoice: {
+      active: false,
+      phase: "idle", // idle | listening | thinking | speaking
+      stream: null,
+      mediaRecorder: null,
+      audioCtx: null,
+      vadTimerId: null,
+      maxTimerId: null,
+      resumeTimerId: null,
+      audioEl: null,
+      abortController: null,
+      turnToken: 0,
+    },
 
     // Pipeline tab state
     deals: [],
@@ -334,6 +347,7 @@
 
   // --- Tab Navigation ---
   function switchScreen(screenName) {
+    stopCoachVoice();
     state.activeScreen = screenName;
     toggleRepPopover(false);
     closeScheduleSheet();
@@ -457,6 +471,7 @@
   }
 
   function showCoachPicker(prefillQuery) {
+    stopCoachVoice();
     state.coachSession = null;
     state.coachOpenAccordion = null;
     el("coach-session-view").classList.add("hidden");
@@ -473,6 +488,7 @@
   }
 
   async function openCoachSession(sessionId) {
+    stopCoachVoice();
     el("coach-picker-view").classList.add("hidden");
     el("coach-session-view").classList.add("hidden");
     el("coach-loading").classList.remove("hidden");
@@ -489,6 +505,7 @@
   }
 
   async function startCoachSession(customerId) {
+    stopCoachVoice();
     el("coach-picker-view").classList.add("hidden");
     el("coach-session-view").classList.add("hidden");
     el("coach-loading").classList.remove("hidden");
@@ -662,8 +679,415 @@
       .join("");
   }
 
+  function voiceMicSvg() {
+    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>`;
+  }
+
+  function voiceStopSvg() {
+    return `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg>`;
+  }
+
+  function syncCoachVoiceUi() {
+    const cv = state.coachVoice;
+    const strip = el("coach-voice-status");
+    const statusText = el("coach-voice-status-text");
+    const voiceBtn = el("btn-coach-voice");
+
+    if (strip) {
+      strip.classList.toggle("hidden", !cv.active);
+      strip.dataset.phase = cv.phase || "idle";
+    }
+    if (statusText) {
+      if (cv.phase === "listening") statusText.textContent = "Listening…";
+      else if (cv.phase === "thinking") statusText.textContent = "Thinking…";
+      else if (cv.phase === "speaking") statusText.textContent = "Speaking…";
+      else statusText.textContent = "";
+    }
+    if (voiceBtn) {
+      voiceBtn.classList.remove("is-listening", "is-thinking", "is-speaking");
+      if (!cv.active || cv.phase === "idle") {
+        voiceBtn.innerHTML = voiceMicSvg();
+        voiceBtn.disabled = false;
+        voiceBtn.setAttribute("aria-label", "Start voice conversation");
+        voiceBtn.setAttribute("title", "Start voice conversation");
+      } else if (cv.phase === "listening") {
+        voiceBtn.classList.add("is-listening");
+        voiceBtn.innerHTML = voiceStopSvg();
+        voiceBtn.disabled = false;
+        voiceBtn.setAttribute("aria-label", "Stop listening and send");
+        voiceBtn.setAttribute("title", "Stop listening and send");
+      } else if (cv.phase === "thinking") {
+        voiceBtn.classList.add("is-thinking");
+        voiceBtn.innerHTML = voiceStopSvg();
+        voiceBtn.disabled = true;
+        voiceBtn.setAttribute("aria-label", "Coach is thinking");
+        voiceBtn.setAttribute("title", "Thinking…");
+      } else if (cv.phase === "speaking") {
+        voiceBtn.classList.add("is-speaking");
+        voiceBtn.innerHTML = voiceMicSvg();
+        voiceBtn.disabled = false;
+        voiceBtn.setAttribute("aria-label", "Interrupt coach and speak");
+        voiceBtn.setAttribute("title", "Interrupt and speak");
+      }
+    }
+  }
+
+  function cleanupCoachVoiceMedia() {
+    const cv = state.coachVoice;
+    if (cv.vadTimerId) {
+      clearInterval(cv.vadTimerId);
+      cv.vadTimerId = null;
+    }
+    if (cv.maxTimerId) {
+      clearTimeout(cv.maxTimerId);
+      cv.maxTimerId = null;
+    }
+    if (cv.audioCtx) {
+      try {
+        cv.audioCtx.close();
+      } catch (_e) {
+        // ignore close errors
+      }
+      cv.audioCtx = null;
+    }
+    if (cv.stream) {
+      try {
+        cv.stream.getTracks().forEach((t) => t.stop());
+      } catch (_e) {
+        // ignore track stop errors
+      }
+      cv.stream = null;
+    }
+  }
+
+  function stopCoachAudioPlayback() {
+    const cv = state.coachVoice;
+    if (cv.resumeTimerId) {
+      clearTimeout(cv.resumeTimerId);
+      cv.resumeTimerId = null;
+    }
+    if (cv.audioEl) {
+      try {
+        cv.audioEl.onended = null;
+        cv.audioEl.onerror = null;
+        cv.audioEl.pause();
+        cv.audioEl.currentTime = 0;
+      } catch (_e) {
+        // ignore audio stop errors
+      }
+      cv.audioEl = null;
+    }
+  }
+
+  function stopCoachVoice() {
+    const cv = state.coachVoice;
+    cv.turnToken += 1;
+    cv.active = false;
+    cv.phase = "idle";
+
+    if (cv.abortController) {
+      try {
+        cv.abortController.abort();
+      } catch (_e) {
+        // ignore abort errors
+      }
+      cv.abortController = null;
+    }
+
+    stopCoachAudioPlayback();
+
+    const rec = cv.mediaRecorder;
+    cv.mediaRecorder = null;
+    if (rec && rec.state !== "inactive") {
+      try {
+        rec.onstop = null;
+        rec.ondataavailable = null;
+        rec.stop();
+      } catch (_e) {
+        // ignore recorder stop errors
+      }
+    }
+
+    cleanupCoachVoiceMedia();
+    syncCoachVoiceUi();
+  }
+
+  function pickVoiceMimeType() {
+    if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) {
+      return "";
+    }
+    const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
+    for (let i = 0; i < candidates.length; i += 1) {
+      if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+    }
+    return "";
+  }
+
+  function computeAnalyserRms(analyser, floatBuf, byteBuf) {
+    if (typeof analyser.getFloatTimeDomainData === "function") {
+      analyser.getFloatTimeDomainData(floatBuf);
+      let sumSq = 0;
+      for (let i = 0; i < floatBuf.length; i += 1) {
+        sumSq += floatBuf[i] * floatBuf[i];
+      }
+      return Math.sqrt(sumSq / floatBuf.length);
+    }
+    analyser.getByteTimeDomainData(byteBuf);
+    let sumSq = 0;
+    for (let i = 0; i < byteBuf.length; i += 1) {
+      const v = (byteBuf[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    return Math.sqrt(sumSq / byteBuf.length);
+  }
+
+  async function startVoiceTurn() {
+    if (!state.coachSession || !state.coachSession.session_id) {
+      showToast("Pick a customer first", true);
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Microphone capture unavailable in this browser.", true);
+      stopCoachVoice();
+      return;
+    }
+
+    const cv = state.coachVoice;
+    stopCoachAudioPlayback();
+    cleanupCoachVoiceMedia();
+
+    const token = ++cv.turnToken;
+    cv.active = true;
+    cv.phase = "listening";
+    syncCoachVoiceUi();
+
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      if (token !== cv.turnToken) return;
+      const msg =
+        err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
+          ? "Microphone permission not granted."
+          : (err && err.message) || "Could not access microphone.";
+      showToast(msg, true);
+      stopCoachVoice();
+      return;
+    }
+
+    if (!cv.active || token !== cv.turnToken) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    cv.stream = stream;
+    const chunks = [];
+    const mimeType = pickVoiceMimeType();
+    let recorder = null;
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch (_err) {
+      recorder = new MediaRecorder(stream);
+    }
+    cv.mediaRecorder = recorder;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    recorder.onstop = async () => {
+      cleanupCoachVoiceMedia();
+      if (cv.mediaRecorder === recorder) cv.mediaRecorder = null;
+      if (!cv.active || token !== cv.turnToken) return;
+
+      const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
+      if (!blob.size) {
+        showToast("No audio captured. Tap mic to try again.", true);
+        stopCoachVoice();
+        return;
+      }
+
+      await processCoachVoiceBlob(blob, token);
+    };
+
+    // WebAudio AnalyserNode VAD: speech > 0.02, then silence < 0.02 for 1.2s, hard stop at 25s
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      try {
+        const audioCtx = new AudioCtx();
+        cv.audioCtx = audioCtx;
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 2048;
+        source.connect(analyser);
+
+        const floatBuf = new Float32Array(analyser.fftSize);
+        const byteBuf = new Uint8Array(analyser.fftSize);
+        const VAD_THRESHOLD = 0.02;
+        const SILENCE_MS = 1200;
+        let speechDetected = false;
+        let silenceSince = null;
+
+        cv.vadTimerId = setInterval(() => {
+          if (!cv.active || token !== cv.turnToken || !recorder || recorder.state !== "recording") {
+            return;
+          }
+          const rms = computeAnalyserRms(analyser, floatBuf, byteBuf);
+          const now = performance.now();
+          if (rms > VAD_THRESHOLD) {
+            speechDetected = true;
+            silenceSince = null;
+          } else if (speechDetected) {
+            if (silenceSince === null) {
+              silenceSince = now;
+            } else if (now - silenceSince >= SILENCE_MS) {
+              try {
+                recorder.stop();
+              } catch (_e) {
+                // ignore stop error
+              }
+            }
+          }
+        }, 50);
+      } catch (_e) {
+        // Proceed with manual stop / 25s hard stop if WebAudio cannot initialize
+      }
+    }
+
+    cv.maxTimerId = setTimeout(() => {
+      if (cv.active && token === cv.turnToken && recorder && recorder.state === "recording") {
+        try {
+          recorder.stop();
+        } catch (_e) {
+          // ignore stop error
+        }
+      }
+    }, 25000);
+
+    try {
+      recorder.start();
+    } catch (err) {
+      showToast((err && err.message) || "Could not start recording.", true);
+      stopCoachVoice();
+    }
+  }
+
+  async function processCoachVoiceBlob(blob, token) {
+    const cv = state.coachVoice;
+    if (!state.coachSession || !state.coachSession.session_id) {
+      stopCoachVoice();
+      return;
+    }
+
+    cv.phase = "thinking";
+    syncCoachVoiceUi();
+
+    const fd = new FormData();
+    fd.append("audio", blob, "note.webm");
+    fd.append("rep", state.rep || "Priya");
+
+    const controller = new AbortController();
+    cv.abortController = controller;
+
+    let res = null;
+    try {
+      res = await apiJson(
+        `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/voice`,
+        {
+          method: "POST",
+          body: fd,
+          signal: controller.signal,
+        }
+      );
+    } catch (err) {
+      if (cv.abortController === controller) cv.abortController = null;
+      if (err && err.name === "AbortError") return;
+      if (token !== cv.turnToken || !cv.active) return;
+      showToast((err && err.message) || "Voice conversation failed.", true);
+      stopCoachVoice();
+      return;
+    }
+
+    if (cv.abortController === controller) cv.abortController = null;
+    if (token !== cv.turnToken || !cv.active) return;
+
+    if (res && res.session) {
+      state.coachSession = res.session;
+      renderCoachSession(res.session, { scrollLatest: true });
+    }
+
+    if (!res || !res.audio_b64) {
+      stopCoachVoice();
+      showToast("Voice reply unavailable — continuing in text");
+      return;
+    }
+
+    cv.phase = "speaking";
+    syncCoachVoiceUi();
+
+    const mime = res.mime || "audio/mpeg";
+    const audio = new Audio(`data:${mime};base64,${res.audio_b64}`);
+    cv.audioEl = audio;
+
+    audio.onended = () => {
+      if (cv.audioEl === audio) cv.audioEl = null;
+      if (!cv.active || token !== cv.turnToken) return;
+      cv.resumeTimerId = setTimeout(() => {
+        cv.resumeTimerId = null;
+        if (cv.active && token === cv.turnToken) {
+          startVoiceTurn();
+        }
+      }, 300);
+    };
+
+    audio.onerror = () => {
+      if (cv.audioEl === audio) cv.audioEl = null;
+      if (!cv.active || token !== cv.turnToken) return;
+      showToast("Could not play voice reply.", true);
+      stopCoachVoice();
+    };
+
+    try {
+      await audio.play();
+    } catch (err) {
+      if (cv.audioEl === audio) cv.audioEl = null;
+      if (!cv.active || token !== cv.turnToken) return;
+      showToast((err && err.message) || "Audio playback blocked.", true);
+      stopCoachVoice();
+    }
+  }
+
+  function handleCoachVoiceButtonClick() {
+    if (!state.coachSession || !state.coachSession.session_id) {
+      showToast("Pick a customer first", true);
+      return;
+    }
+    const cv = state.coachVoice;
+    if (!cv.active || cv.phase === "idle") {
+      startVoiceTurn();
+      return;
+    }
+    if (cv.phase === "speaking") {
+      // Barge-in: stop audio immediately and listen for the next turn
+      stopCoachAudioPlayback();
+      startVoiceTurn();
+      return;
+    }
+    if (cv.phase === "listening") {
+      // Finish recording early and process what was said
+      if (cv.mediaRecorder && cv.mediaRecorder.state === "recording") {
+        try {
+          cv.mediaRecorder.stop();
+        } catch (_e) {
+          stopCoachVoice();
+        }
+      }
+    }
+  }
+
   function renderCoachSession(session, opts) {
     const keepFocus = opts && opts.keepFocus;
+    const scrollLatest = Boolean((opts && opts.scrollLatest) || keepFocus);
     el("coach-loading").classList.add("hidden");
     const view = el("coach-session-view");
     view.classList.remove("hidden");
@@ -746,7 +1170,17 @@
           <div class="composer-dock">
             <div class="composer-dock-inner">
               ${suggestionHtml}
+              <div id="coach-voice-status" class="coach-voice-status hidden" role="status" aria-live="polite">
+                <span class="coach-voice-status-left">
+                  <span class="voice-pulse-dot" aria-hidden="true"></span>
+                  <span id="coach-voice-status-text" class="coach-voice-status-text">Listening…</span>
+                </span>
+                <button id="btn-coach-voice-end" class="coach-voice-end-btn" type="button">End</button>
+              </div>
               <div class="composer-bar">
+                <button id="btn-coach-voice" class="composer-voice-btn" type="button" aria-label="Start voice conversation" title="Start voice conversation">
+                  ${voiceMicSvg()}
+                </button>
                 <button id="btn-open-schedule" class="composer-tool-btn" type="button" aria-label="Book meeting" title="Book meeting">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="3" y="4" width="18" height="18" rx="2"></rect>
@@ -787,6 +1221,7 @@
     `;
 
     bindCoachSessionEvents();
+    syncCoachVoiceUi();
 
     if (keepFocus) {
       const inp = el("coach-chat-input");
@@ -794,7 +1229,7 @@
     }
 
     const thread = el("coach-chat-thread");
-    if (thread && thread.lastElementChild && keepFocus) {
+    if (thread && thread.lastElementChild && scrollLatest) {
       thread.lastElementChild.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }
@@ -846,6 +1281,16 @@
       });
     }
 
+    const voiceBtn = el("btn-coach-voice");
+    if (voiceBtn) {
+      voiceBtn.addEventListener("click", handleCoachVoiceButtonClick);
+    }
+
+    const voiceEndBtn = el("btn-coach-voice-end");
+    if (voiceEndBtn) {
+      voiceEndBtn.addEventListener("click", stopCoachVoice);
+    }
+
     const schedBtn = el("btn-open-schedule");
     if (schedBtn) {
       schedBtn.addEventListener("click", openScheduleSheet);
@@ -861,6 +1306,10 @@
     if (!state.coachSession || state.coachBusy) return;
     const message = (rawText || "").trim();
     if (!message) return;
+
+    if (state.coachVoice.active) {
+      stopCoachVoice();
+    }
 
     state.coachBusy = true;
     const chatInp = el("coach-chat-input");

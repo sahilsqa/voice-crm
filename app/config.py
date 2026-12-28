@@ -63,6 +63,26 @@ def get_history_deals_path() -> Path:
     return BASE_DIR / "data" / "history_deals.csv"
 
 
+def get_sarvam_api_key() -> str:
+    return os.environ.get("SARVAM_API_KEY", "").strip()
+
+
+def get_stt_language() -> str:
+    return os.environ.get("STT_LANGUAGE", "en-IN").strip() or "en-IN"
+
+
+def get_tts_model() -> str:
+    return os.environ.get("TTS_MODEL", "bulbul:v4-flash").strip() or "bulbul:v4-flash"
+
+
+def get_tts_speaker() -> str:
+    return os.environ.get("TTS_SPEAKER", "simran_en_customer").strip() or "simran_en_customer"
+
+
+def get_tts_language() -> str:
+    return os.environ.get("TTS_LANGUAGE", "en-IN").strip() or "en-IN"
+
+
 def get_stt_api_key() -> str:
     return os.environ.get("STT_API_KEY", "").strip()
 
@@ -96,6 +116,7 @@ def get_apollo_api_key() -> str:
 def detect_engines() -> dict[str, str]:
     """Return active engine names for /api/health (never exposes keys)."""
     has_fallback = bool(get_fallback_api_key())
+    has_sarvam = bool(get_sarvam_api_key())
     has_stt = bool(get_stt_api_key())
     has_apollo = bool(get_apollo_api_key())
 
@@ -110,7 +131,9 @@ def detect_engines() -> dict[str, str]:
     else:
         llm_engine = "local"
 
-    if has_stt:
+    if has_sarvam:
+        stt_engine = "sarvam-saaras"
+    elif has_stt:
         stt_base = get_stt_base_url().lower()
         if "groq" in stt_base:
             stt_engine = "groq-whisper"
@@ -121,8 +144,11 @@ def detect_engines() -> dict[str, str]:
     else:
         stt_engine = "none"
 
+    tts_engine = "sarvam-bulbul" if has_sarvam else "none"
+
     return {
         "llm": llm_engine,
         "stt": stt_engine,
+        "tts": tts_engine,
         "enrich": "apollo" if has_apollo else "mock-apollo",
     }
