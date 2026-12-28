@@ -66,3 +66,22 @@ When the call screen is open (voice mode active), replace the MediaRecorder + `/
 - `pytest -q` green (32 + new).
 - `scripts/live_check.py` produces a final transcript from the sample audio via the WS relay.
 - Call screen uses live streaming by default when `SARVAM_API_KEY` is set; falls back cleanly otherwise; 0 console errors; no horizontal scroll at 390 px.
+
+## Verified facts (measured today by the operator — use these)
+
+- `sarvamai==0.1.52` is installed in `.venv` and `websockets 17.4` is available.
+- SDK call that worked end-to-end with the sample audio:
+  ```python
+  async with client.speech_to_text_realtime_streaming.connect(
+      language_code="en-IN", model="saaras:v4", stream_type="fast",
+      endpointing="vad", encoding="linear16", sample_rate="16000",
+      silence_duration_ms="450",
+  ) as ws:
+      await ws.send_realtime_audio_input(RealtimeAudioInput(audio=base64_pcm16_chunk))
+      ...
+      await ws.send_realtime_end(RealtimeEnd())
+  ```
+  Events observed: `session.begin`, `vad.speech_start`, many `transcript.partial` (with `text`), `vad.speech_end`, `transcript.final` (with `text`), `session.end`.
+- Timing from that run (18.9 s sample): `vad.speech_end` 0.06 s after audio ended; `transcript.final` 0.41 s after audio ended. So end-of-turn → text is ~0.4 s with this WS vs ~2 s with the REST call.
+- TTS streaming first-sentence TTFB measured 0.27 s (total 0.79 s for a 78-char sentence).
+- Therefore the target turn: ~0.4 s (final) + ~1.2 s LLM reply + ~0.3 s TTS TTFB ≈ **2 s to first audio**, continuing to stream — vs ~5–10 s today.
