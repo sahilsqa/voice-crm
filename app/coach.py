@@ -694,6 +694,83 @@ def _try_match_customer_from_message(conn: Any, message: str) -> dict[str, Any] 
     return None
 
 
+_NEW_PROSPECT_RE = re.compile(
+    r"(?i:\b(?:met|spoke\s+(?:with|to)|talked\s+(?:with|to)|called|meeting\s+with|new\s+(?:client|prospect|lead|customer)|prospect)\s+)"
+    r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s+(?i:at|from|of)\s+"
+    r"([A-Z][A-Za-z0-9&.\-]*(?:\s+[A-Z][A-Za-z0-9&.\-]*){0,3})"
+)
+_NEW_PROSPECT_LOWER_RE = re.compile(
+    r"\b(?:met|spoke\s+(?:with|to)|talked\s+(?:with|to)|called|meeting\s+with)\s+"
+    r"([a-z]+(?:\s+[a-z]+){0,2})\s+(?:at|from|of)\s+"
+    r"([a-z0-9][a-z0-9&.\-]*(?:\s+[a-z0-9&.\-]*){0,3}?)(?=\s+(?:today|yesterday|this|last|about|regarding|for|and|who|he|she|they|wants|said|needs)\b|[.,;!?]|$)",
+    re.IGNORECASE,
+)
+_COMPANY_ONLY_RE = re.compile(
+    r"(?i:\b(?:met|visited|called|pitched|new\s+(?:client|prospect|account))\s+(?:the\s+team\s+at\s+)?)"
+    r"([A-Z][A-Za-z0-9&.\-]*(?:\s+[A-Z][A-Za-z0-9&.\-]*){1,3})\b"
+)
+
+
+def _try_create_prospect_from_message(conn: Any, message: str, rep: str) -> dict[str, Any] | None:
+    """When a rep talks about a brand-new person/company in a blank session, create the CRM account automatically."""
+    msg = (message or "").strip()
+    if not msg:
+        return None
+    name: str | None = None
+    company: str | None = None
+
+    m = _NEW_PROSPECT_RE.search(msg)
+    if m:
+        name = m.group(1).strip(" .,;")
+        company = m.group(2).strip(" .,;")
+    else:
+        m_low = _NEW_PROSPECT_LOWER_RE.search(msg)
+        if m_low:
+            cand_name = m_low.group(1).strip(" .,;")
+            cand_comp = m_low.group(2).strip(" .,;")
+            if cand_name.lower() not in ("him", "her", "them", "the", "a", "an", "my", "our") and len(cand_comp) >= 2:
+                name = cand_name.title()
+                company = cand_comp.title()
+        if not name or not company:
+            m2 = _COMPANY_ONLY_RE.search(msg)
+            if m2:
+                cand = m2.group(1).strip(" .,;")
+                if cand.lower() not in ("today", "yesterday", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday"):
+                    company = cand
+                    name = f"{cand} Contact"
+
+    if not name or not company:
+        return None
+
+    ts = now_iso()
+    cur_c = conn.execute(
+        """
+        INSERT INTO customers (
+            name, company, domain, email, phone, city,
+            industry, employees, revenue_inr, seniority, title,
+            owner_rep, source, created_at
+        ) VALUES (?, ?, NULL, NULL, NULL, NULL, 'trading', 25, NULL, 'owner', 'Decision Maker', ?, 'voice_agent', ?)
+        """,
+        (name, company, rep or "Priya", ts),
+    )
+    cid = int(cur_c.lastrowid)
+    cur_d = conn.execute(
+        """
+        INSERT INTO deals (
+            customer_id, title, stage, amount, currency,
+            competitor, source, touches, reply_latency_hours,
+            decision_maker, won, closed_at, created_at,
+            next_step, last_note
+        ) VALUES (?, ?, 'qualified', 15000, 'INR', NULL, 'voice_agent', 1, 8.0, 0, NULL, NULL, ?, ?, ?)
+        """,
+        (cid, f"{company} — Mera.work Plan", ts, "Follow up after initial conversation", msg[:240]),
+    )
+    did = int(cur_d.lastrowid)
+    predict.score(did, persist=True, conn=conn)
+    return row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone())
+
+
+
 def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[str, Any]:
     """Start a new sales coach session (for an existing customer or blank)."""
     rep_clean = (rep or "Priya").strip() or "Priya"
@@ -806,9 +883,13 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         prev_prob = sess.get("last_probability")
         scheduled = json.loads(sess["scheduled"]) if sess.get("scheduled") else None
 
-        # If blank session, try matching an existing customer mentioned by the rep
+        # If blank session, match an existing customer or auto-create a newly mentioned prospect
         if customer_id is None:
             matched_cust = _try_match_customer_from_message(conn, clean_msg)
+            if matched_cust is None:
+                matched_cust = _try_create_prospect_from_message(
+                    conn, clean_msg, sess.get("rep") or "Priya"
+                )
             if matched_cust is not None:
                 customer_id = int(matched_cust["id"])
 
@@ -948,6 +1029,27 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         {"role": "rep", "content": clean_msg, "created_at": ts},
         {"role": "coach", "content": reply_text, "created_at": ts},
     ]
+
+    # If the rep explicitly asks to sync/log this conversation to CRM, write it immediately
+    if cust is not None and _SYNC_INTENT_RE.search(clean_msg):
+        sync_res = sync_to_crm(session_id)
+        written_summary = "; ".join(sync_res.get("written") or ["Saved to CRM"])
+        confirm_reply = f"Done — synced to MeraCRM: {written_summary}."
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE coach_messages SET content = ? WHERE id = (SELECT MAX(id) FROM coach_messages WHERE session_id = ? AND role = 'coach')",
+                (confirm_reply, session_id),
+            )
+        refreshed = get_session(session_id)
+        refreshed["synced"] = {
+            "ok": True,
+            "written": sync_res.get("written") or [],
+            "deal_id": sync_res.get("deal_id"),
+            "note_id": sync_res.get("note_id"),
+            "activity_id": sync_res.get("activity_id"),
+        }
+        return refreshed
+
     return _build_session_payload(
         session_id=session_id,
         rep=sess.get("rep") or "Priya",
@@ -1184,3 +1286,187 @@ def save_note(session_id: str) -> dict[str, Any]:
 
     refreshed = get_session(session_id)
     return {"note_id": note_id, "session": refreshed}
+
+
+_SYNC_INTENT_RE = re.compile(
+    r"\b(?:sync|log|save|push|update|write)\s+(?:this|it|all|the\s+deal|everything|notes?)?\s*(?:to|into|in)?\s*(?:the\s+)?crm\b"
+    r"|\b(?:yes[, ]+)?(?:please\s+)?(?:log\s+this|log\s+it|save\s+this\s+deal|update\s+the\s+deal)\b",
+    re.IGNORECASE,
+)
+
+
+def sync_to_crm(session_id: str) -> dict[str, Any]:
+    """Commit everything learned in a conversational AI session into deals, notes, activities, and predictions."""
+    session_payload = get_session(session_id)
+    slots = session_payload.get("slots") or {}
+    notes_obj = session_payload.get("notes") or {}
+    msgs = session_payload.get("messages") or []
+    rep_utterances = [m["content"].strip() for m in msgs if m.get("role") == "rep" and m.get("content")]
+    transcript_text = " | ".join(rep_utterances) if rep_utterances else "[AI Agent conversation]"
+
+    ts = now_iso()
+    written: list[str] = []
+
+    with get_conn() as conn:
+        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if not sess:
+            raise LookupError(f"Coach session {session_id} not found")
+
+        customer_id = sess.get("customer_id")
+        deal_id = sess.get("deal_id")
+        rep_name = sess.get("rep") or "Priya"
+
+        if customer_id is None:
+            raise ValueError("Mention a client or company first so I know which CRM account to update.")
+
+        cust = row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (int(customer_id),)).fetchone())
+        if not cust:
+            raise LookupError(f"Customer {customer_id} not found")
+
+        deal = None
+        if deal_id is not None:
+            deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (int(deal_id),)).fetchone())
+        if deal is None:
+            deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                    (int(customer_id),),
+                ).fetchone()
+            )
+
+        # Build concise structured CRM summary from captured conversation slots
+        summary_parts: list[str] = []
+        if slots.get("stage"):
+            summary_parts.append(f"Stage: {slots['stage']}")
+        if slots.get("amount"):
+            summary_parts.append(f"Budget: INR {int(slots['amount']):,}")
+        if slots.get("decision_maker") is True:
+            summary_parts.append("Decision maker confirmed")
+        if slots.get("timeline"):
+            summary_parts.append(f"Timeline: {slots['timeline']}")
+        if slots.get("competitor") and str(slots["competitor"]).lower() != "none":
+            summary_parts.append(f"Competitor: {slots['competitor']}")
+        if slots.get("pain"):
+            summary_parts.append(f"Pain: {slots['pain']}")
+        if slots.get("next_step"):
+            summary_parts.append(f"Next step: {slots['next_step']}")
+
+        private_summary = (notes_obj.get("private_notes") or "").strip()
+        if summary_parts:
+            note_body = f"AI Conversation Sync ({cust.get('company') or cust.get('name')}): " + " · ".join(summary_parts) + "."
+        elif private_summary:
+            note_body = private_summary
+        else:
+            note_body = f"Conversation synced with {cust.get('name')} ({cust.get('company')})."
+
+        if deal is not None:
+            deal_id = int(deal["id"])
+            new_stage = slots.get("stage") if slots.get("stage") in STAGES else deal.get("stage")
+            new_amount = int(slots["amount"]) if slots.get("amount") else int(deal.get("amount") or 0)
+            new_comp = (
+                slots["competitor"]
+                if slots.get("competitor") and str(slots["competitor"]).lower() != "none"
+                else deal.get("competitor")
+            )
+            new_dm = 1 if (slots.get("decision_maker") is True or deal.get("decision_maker")) else 0
+            new_next = slots.get("next_step") or deal.get("next_step")
+            new_touches = int(deal.get("touches") or 1) + 1
+            won_val = 1 if new_stage == "won" else (0 if new_stage == "lost" else deal.get("won"))
+            closed_at = ts if won_val is not None and not deal.get("closed_at") else deal.get("closed_at")
+
+            conn.execute(
+                """
+                UPDATE deals
+                SET stage = ?, amount = ?, competitor = ?, decision_maker = ?,
+                    next_step = ?, touches = ?, last_note = ?, won = ?, closed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_stage,
+                    new_amount,
+                    new_comp,
+                    new_dm,
+                    new_next,
+                    new_touches,
+                    note_body,
+                    won_val,
+                    closed_at,
+                    deal_id,
+                ),
+            )
+            written.append(f"Updated deal ({new_stage}, INR {new_amount:,})")
+        else:
+            new_stage = slots.get("stage") if slots.get("stage") in STAGES else "qualified"
+            new_amount = int(slots["amount"]) if slots.get("amount") else 15000
+            new_dm = 1 if slots.get("decision_maker") is True else 0
+            cur_d = conn.execute(
+                """
+                INSERT INTO deals (
+                    customer_id, title, stage, amount, currency,
+                    competitor, source, touches, reply_latency_hours,
+                    decision_maker, won, closed_at, created_at,
+                    next_step, last_note
+                ) VALUES (?, ?, ?, ?, 'INR', ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
+                """,
+                (
+                    int(customer_id),
+                    f"{cust.get('company') or cust.get('name')} — Mera.work Plan",
+                    new_stage,
+                    new_amount,
+                    slots.get("competitor"),
+                    new_dm,
+                    ts,
+                    slots.get("next_step") or "Follow up",
+                    note_body,
+                ),
+            )
+            deal_id = int(cur_d.lastrowid)
+            conn.execute("UPDATE coach_sessions SET deal_id = ? WHERE id = ?", (deal_id, session_id))
+            written.append(f"Created deal ({new_stage}, INR {new_amount:,})")
+
+        cur_n = conn.execute(
+            """
+            INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (int(customer_id), deal_id, rep_name, note_body, transcript_text, ts),
+        )
+        note_id = int(cur_n.lastrowid)
+        written.append("Saved conversation note")
+
+        activity_id: int | None = None
+        next_step = (slots.get("next_step") or "").strip()
+        if next_step:
+            existing_act = conn.execute(
+                "SELECT id FROM activities WHERE deal_id = ? AND title = ? AND status = 'open' LIMIT 1",
+                (deal_id, next_step),
+            ).fetchone()
+            if not existing_act:
+                due_date = (crm._now_ist_naive() + crm.timedelta(days=1)).strftime("%Y-%m-%d")
+                cur_a = conn.execute(
+                    """
+                    INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
+                    VALUES (?, ?, ?, ?, 'open', ?)
+                    """,
+                    (deal_id, int(customer_id), next_step, due_date, ts),
+                )
+                activity_id = int(cur_a.lastrowid)
+                written.append(f"Task added: {next_step}")
+
+        pred = predict.score(deal_id, persist=True, conn=conn)
+        conn.execute(
+            "UPDATE coach_sessions SET last_probability = ?, updated_at = ? WHERE id = ?",
+            (pred["probability"], ts, session_id),
+        )
+
+    refreshed = get_session(session_id)
+    return {
+        "ok": True,
+        "customer_id": int(customer_id),
+        "deal_id": deal_id,
+        "note_id": note_id,
+        "activity_id": activity_id,
+        "written": written,
+        "session": refreshed,
+    }
+

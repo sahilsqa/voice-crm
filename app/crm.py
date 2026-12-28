@@ -768,8 +768,9 @@ def _enrich_events(conn: Any, now_dt: datetime) -> list[dict[str, Any]]:
         conn.execute(
             """
             SELECT e.*, d.customer_id, d.title AS deal_title, d.stage AS deal_stage,
-                   d.amount AS deal_amount, c.name AS customer_name, c.company AS company,
-                   c.industry AS industry, c.city AS city
+                   d.amount AS deal_amount, d.last_note AS deal_last_note,
+                   c.name AS customer_name, c.company AS company,
+                   c.title AS customer_title, c.industry AS industry, c.city AS city
             FROM events e
             LEFT JOIN deals d ON d.id = e.deal_id
             LEFT JOIN customers c ON c.id = d.customer_id
@@ -913,7 +914,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
         # Build prioritized actionable notifications telling the rep exactly what to do
         notifications: list[dict[str, Any]] = []
 
-        # 1. Past meetings needing post-call voice log
+        # 1. Past meetings needing post-call AI debrief
         for m in week_meetings:
             if m["status"] == "overdue":
                 who = m.get("customer_name") or m.get("company") or m["title"]
@@ -923,12 +924,12 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                         "id": f"notif_log_ev_{m['id']}",
                         "priority": "high",
                         "kind": "log_meeting",
-                        "badge": "Action required",
-                        "title": f"Log call notes for {who}" + (f" ({comp})" if comp and comp != who else ""),
-                        "detail": f"\"{m['title']}\" wrapped up — dictate a 30s update so stage, next task, and CRM notes stay current.",
-                        "cta_label": "Log call",
+                        "badge": "Debrief due",
+                        "title": f"Debrief meeting with {who}" + (f" ({comp})" if comp and comp != who else ""),
+                        "detail": f"\"{m['title']}\" wrapped up — tell the AI Agent what happened so stage, notes, and follow-ups sync to CRM.",
+                        "cta_label": "Talk to AI",
                         "action": {
-                            "type": "log",
+                            "type": "coach",
                             "customer_id": m.get("customer_id"),
                             "deal_id": m.get("deal_id"),
                             "prefill": f"Just finished {m['title']} with {who}"
@@ -938,7 +939,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                     }
                 )
 
-        # 2. Meetings due today -> prep with Coach
+        # 2. Meetings due today -> prep with AI Agent
         for m in week_meetings:
             if m["status"] == "due_today":
                 who = m.get("customer_name") or m.get("company") or m["title"]
@@ -953,7 +954,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                         "badge": f"Today · {time_str}",
                         "title": f"Prep before meeting {who}" + (f" ({comp})" if comp and comp != who else ""),
                         "detail": f"Review deal gaps, Mera.work peer proof, and objection counters for \"{m['title']}\".",
-                        "cta_label": "Prep with Coach",
+                        "cta_label": "Prep with AI",
                         "action": {
                             "type": "coach",
                             "customer_id": m.get("customer_id"),
@@ -1004,7 +1005,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                         "kind": "prep_meeting",
                         "badge": f"Upcoming · {day_str}",
                         "title": f"Prepare for {who}" + (f" ({comp})" if comp and comp != who else ""),
-                        "detail": f"Upcoming meeting: \"{m['title']}\". Run a quick Coach check to fill discovery gaps.",
+                        "detail": f"Upcoming meeting: \"{m['title']}\". Run a quick AI check to fill discovery gaps.",
                         "cta_label": "Prep call",
                         "action": {
                             "type": "coach",
@@ -1037,8 +1038,9 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                 }
             )
 
-        # Recent captures pulse (latest 4 voice plans / notes)
-        recent_captures = _build_voice_captures(conn)[:4]
+        # Recent captures pulse (unified count matches MeraCRM -> AI Captures)
+        all_captures = _build_voice_captures(conn)
+        recent_captures = all_captures[:4]
 
     meetings_overdue = sum(1 for m in week_meetings if m["status"] == "overdue")
     meetings_due_today = sum(1 for m in week_meetings if m["status"] == "due_today")
@@ -1062,12 +1064,13 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
             "overdue_tasks": overdue_tasks,
             "due_today_tasks": due_today_tasks,
             "total_customers": customers_cnt,
-            "voice_captures": plans_confirmed_cnt + coach_sessions_cnt,
+            "voice_captures": len(all_captures),
             "notes_created": notes_cnt,
             "minutes_saved": round(notes_cnt * 4.0, 1),
         },
         "meetings": week_meetings,
         "all_meetings_count": len(all_meetings),
+        "activities": activities_rows,
         "notifications": notifications[:7],
         "hot_deals": open_deals_enriched[:3],
         "recent_captures": recent_captures,
@@ -1215,7 +1218,7 @@ def _build_voice_captures(conn: Any) -> list[dict[str, Any]]:
         captures.append(
             {
                 "id": sr["id"],
-                "channel": "Voice Sales Coach",
+                "channel": "Conversational AI",
                 "status": "synced",
                 "rep": sr.get("rep") or "Priya",
                 "engine": "coach",

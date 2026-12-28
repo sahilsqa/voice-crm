@@ -239,7 +239,7 @@ button {
   margin: 0 auto;
   padding: 0 4px;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   align-items: center;
 }
 
@@ -3723,4 +3723,205 @@ button.kpi-card:hover {
   }
 }
 
+/* ============================================================================
+   CLICKABLE KPI DRILL-DOWN VIEWS, AI AGENT SYNC & CRM NOTES
+   ============================================================================ */
 
+.kpi-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.kpi-arrow {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  transition: transform 0.15s, color 0.15s;
+}
+
+button.kpi-card:hover .kpi-arrow {
+  color: var(--accent);
+  transform: translateX(2px);
+}
+
+.kpi-detail-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.kpi-detail-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kpi-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.kpi-detail-section {
+  margin-bottom: 20px;
+}
+
+.kpi-detail-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.kpi-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kpi-detail-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.15s;
+}
+
+.kpi-detail-card:hover {
+  border-color: #D2D8D0;
+}
+
+.kpi-detail-card.is-done {
+  opacity: 0.78;
+  background: #FAFBF9;
+}
+
+.kpi-detail-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kpi-detail-card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.kpi-detail-note {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.kpi-detail-note-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
+.kpi-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ai-open-chat-card {
+  margin-bottom: 14px;
+}
+
+.coach-crm-sync-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.coach-crm-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.coach-crm-sync-meta {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.call-notes-actions {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.crm-notes-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.crm-note-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crm-note-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crm-note-body {
+  font-size: 14px;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+@media (min-width: 640px) {
+  .kpi-summary-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 900px) {
+  .kpi-detail-card-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+}

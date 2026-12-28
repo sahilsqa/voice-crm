@@ -150,3 +150,70 @@ def test_voice_note_capture_appears_in_sample_crm(client: TestClient) -> None:
     field_names = {f["field"] for f in capture["captured_fields"]}
     assert "Account" in field_names
     assert "Deal stage" in field_names
+
+
+def test_dashboard_includes_enriched_historical_notes_and_activities(client: TestClient) -> None:
+    dash = client.get("/api/dashboard", params={"rep": "Priya"}).json()
+    crm = client.get("/api/crm/overview").json()
+
+    # Seeded rich historical notes & open + completed activities
+    assert len(crm["notes"]) >= 14
+    assert len(dash["activities"]) >= 12
+    done_acts = [a for a in dash["activities"] if a["status"] == "done"]
+    open_acts = [a for a in dash["activities"] if a["status"] != "done"]
+    assert len(done_acts) >= 5
+    assert len(open_acts) >= 5
+
+    # Meetings carry deal_last_note context so KPI drill-downs show what happened
+    assert any(m.get("deal_last_note") for m in dash["meetings"])
+
+    # KPI voice_captures matches MeraCRM captures length
+    assert dash["kpis"]["voice_captures"] == len(crm["voice_captures"])
+
+
+def test_conversational_ai_creates_new_prospect_and_syncs_to_crm(client: TestClient) -> None:
+    # 1. Start a blank Conversational AI session
+    start_resp = client.post("/api/coach/start", json={"rep": "Priya"})
+    assert start_resp.status_code == 200
+    sid = start_resp.json()["session_id"]
+
+    # 2. Introduce a brand-new prospect naturally in conversation
+    reply1 = client.post(
+        f"/api/coach/{sid}/reply",
+        json={
+            "message": "Met Vikram Rao at Nova Solar Systems today. He wants a ₹36,000 annual plan for his field technicians and needs a proposal by Friday."
+        },
+    )
+    assert reply1.status_code == 200
+    s1 = reply1.json()
+    assert s1["customer"] is not None
+    assert "Vikram" in s1["customer"]["name"] or "Nova Solar" in (s1["customer"]["company"] or "")
+    assert s1["deal"] is not None
+
+    # 3. Ask the AI conversationally to sync to CRM
+    reply2 = client.post(
+        f"/api/coach/{sid}/reply",
+        json={"message": "Great, please sync this to CRM now."},
+    )
+    assert reply2.status_code == 200
+    s2 = reply2.json()
+    assert s2.get("synced") is not None
+    assert s2["synced"]["ok"] is True
+
+    # 4. Also verify explicit /sync-crm endpoint works idempotently
+    sync_resp = client.post(f"/api/coach/{sid}/sync-crm")
+    assert sync_resp.status_code == 200
+    assert sync_resp.json()["ok"] is True
+
+    # 5. Verify MeraCRM reflects the newly created prospect, note, and AI capture
+    crm = client.get("/api/crm/overview").json()
+    assert any(
+        "Nova Solar" in (c.get("company") or "") or "Vikram" in (c.get("name") or "")
+        for c in crm["customers"]
+    )
+    assert any(c["id"] == sid for c in crm["voice_captures"])
+    assert any(
+        "Nova Solar" in (n.get("company") or "") or "Vikram" in (n.get("customer_name") or "")
+        for n in crm["notes"]
+    )
+

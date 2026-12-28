@@ -44,12 +44,14 @@
     // Home & Sample CRM state
     dashboard: null,
     homeMeetingFilter: "all",
+    homeKpiView: null, // null | "meetings" | "due"
+    homeKpiMeetingFilter: "all",
     crmData: null,
     crmTab: "captures",
     crmSearch: "",
     meetingModalMode: "existing",
 
-    // Log tab state
+    // Log tab state (legacy)
     currentPlan: null,
     selectedCustomerId: null,
     planStartedAt: null,
@@ -61,9 +63,11 @@
     isDictating: false,
     dictationPrefix: "",
 
-    // Coach tab state
+    // AI Agent (Coach) tab state
     coachSession: null,
     coachBusy: false,
+    coachSyncBusy: false,
+    coachLastSyncedId: null,
     coachOpenAccordion: null,
     coachSearchSeq: 0,
     coachRenderedSessionId: null,
@@ -382,41 +386,42 @@
   }
 
   function syncBodyDockClasses() {
+    const coachView = el("coach-session-view");
     const coachDockVisible =
       state.activeScreen === "coach" &&
-      !el("coach-session-view").classList.contains("hidden");
-    const reviewFooterVisible =
-      state.activeScreen === "note" &&
-      !el("plan-card").classList.contains("hidden");
+      Boolean(coachView && !coachView.classList.contains("hidden"));
     document.body.classList.toggle("has-coach-dock", coachDockVisible);
-    document.body.classList.toggle("has-review-footer", reviewFooterVisible);
+    document.body.classList.remove("has-review-footer");
   }
 
   // --- Tab Navigation ---
   function switchScreen(screenName) {
     stopCoachVoice();
-    state.activeScreen = screenName;
+    const target = screenName === "note" ? "coach" : screenName;
+    state.activeScreen = target;
     toggleRepPopover(false);
     closeScheduleSheet();
     closeMeetingModal();
     closeProspectModal();
 
-    const isHome = screenName === "home";
-    const isCoach = screenName === "coach";
-    const isNote = screenName === "note";
-    const isPipeline = screenName === "pipeline";
-    const isCrm = screenName === "crm";
+    const isHome = target === "home";
+    const isCoach = target === "coach";
+    const isPipeline = target === "pipeline";
+    const isCrm = target === "crm";
 
-    el("screen-home").classList.toggle("hidden", !isHome);
-    el("screen-coach").classList.toggle("hidden", !isCoach);
-    el("screen-note").classList.toggle("hidden", !isNote);
-    el("screen-pipeline").classList.toggle("hidden", !isPipeline);
-    el("screen-crm").classList.toggle("hidden", !isCrm);
+    const homeEl = el("screen-home");
+    const coachEl = el("screen-coach");
+    const pipeEl = el("screen-pipeline");
+    const crmEl = el("screen-crm");
+
+    if (homeEl) homeEl.classList.toggle("hidden", !isHome);
+    if (coachEl) coachEl.classList.toggle("hidden", !isCoach);
+    if (pipeEl) pipeEl.classList.toggle("hidden", !isPipeline);
+    if (crmEl) crmEl.classList.toggle("hidden", !isCrm);
 
     const tabs = [
       ["nav-home", isHome],
       ["nav-coach", isCoach],
-      ["nav-note", isNote],
       ["nav-pipeline", isPipeline],
       ["nav-crm", isCrm],
     ];
@@ -432,6 +437,7 @@
     });
 
     if (isHome) {
+      showHomeOverview();
       loadDashboard();
     } else if (isPipeline) {
       el("deal-detail-view").classList.add("hidden");
@@ -798,7 +804,7 @@
         const isRep = g.role === "rep";
         const senderHtml = isRep
           ? ""
-          : `<div class="chat-sender-row"><span class="coach-avatar-dot" aria-hidden="true"></span><span class="chat-sender-label">Coach</span></div>`;
+          : `<div class="chat-sender-row"><span class="coach-avatar-dot" aria-hidden="true"></span><span class="chat-sender-label">AI Agent</span></div>`;
         const bubblesHtml = g.items
           .map(({ msg, idx }) => {
             const isNew = typeof animateFromIndex === "number" && idx >= animateFromIndex;
@@ -813,7 +819,7 @@
 
     const idleHintHtml =
       list.length <= 1
-        ? `<div id="coach-idle-hint" class="chat-idle-hint">Tap Call to talk, or type below</div>`
+        ? `<div id="coach-idle-hint" class="chat-idle-hint">Tap Call to talk, or type below · Say “sync to CRM” anytime</div>`
         : "";
 
     return groupsHtml + idleHintHtml;
@@ -830,11 +836,11 @@
     const group = document.createElement("div");
     group.id = "coach-typing-bubble";
     group.className = "chat-group coach bubble-enter";
-    group.setAttribute("aria-label", "Coach is thinking");
+    group.setAttribute("aria-label", "AI Agent is thinking");
     group.innerHTML = `
       <div class="chat-sender-row">
         <span class="coach-avatar-dot" aria-hidden="true"></span>
-        <span class="chat-sender-label">Coach</span>
+        <span class="chat-sender-label">AI Agent</span>
       </div>
       <div class="chat-bubble coach typing">
         <span class="typing-dots" aria-hidden="true">
@@ -1189,7 +1195,8 @@
         openKey: state.coachVoice.notesOpenAccordion,
       })}
       <div class="call-notes-actions">
-        <button id="btn-call-notes-book" class="btn btn-primary" type="button">Book meeting</button>
+        <button id="btn-call-notes-sync" class="btn btn-primary" type="button">Sync to CRM</button>
+        <button id="btn-call-notes-book" class="btn btn-secondary" type="button">Book meeting</button>
         <button id="btn-call-notes-save" class="btn btn-secondary" type="button">Save note</button>
       </div>
     `;
@@ -1202,6 +1209,8 @@
       }
     );
 
+    const syncBtn = el("btn-call-notes-sync");
+    if (syncBtn) syncBtn.addEventListener("click", syncCoachToCrm);
     const bookBtn = el("btn-call-notes-book");
     if (bookBtn) bookBtn.addEventListener("click", openScheduleSheet);
     const saveBtn = el("btn-call-notes-save");
@@ -2021,6 +2030,13 @@
     if (!cv.active || token !== cv.turnToken) return;
 
     state.coachSession = updated;
+    if (updated && updated.synced && updated.synced.ok) {
+      state.coachLastSyncedId = updated.session_id;
+      showToast("Synced to MeraCRM");
+      refreshStatsSilent();
+      loadDashboard();
+      loadCrmOverview();
+    }
     const msgs = (updated && updated.messages) || [];
     let coachText = "";
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
@@ -2473,6 +2489,13 @@
     let coachText = "";
     if (res && res.session) {
       state.coachSession = res.session;
+      if (res.session.synced && res.session.synced.ok) {
+        state.coachLastSyncedId = res.session.session_id;
+        showToast("Synced to MeraCRM");
+        refreshStatsSilent();
+        loadDashboard();
+        loadCrmOverview();
+      }
       const msgs = res.session.messages || [];
       for (let i = msgs.length - 1; i >= 0; i -= 1) {
         if (msgs[i].role !== "rep" && msgs[i].content) {
@@ -2642,10 +2665,10 @@
 
     const headerTitle = cust
       ? [cust.name, cust.company].filter(Boolean).join(" · ")
-      : "New coaching chat";
+      : "AI Sales Agent";
     const headerSub = cust
       ? [cust.title, formatIndustry(cust.industry), cust.city].filter(Boolean).join(" · ")
-      : "Tell your coach who you're meeting and what you need to prepare.";
+      : "Mention any existing or new client — I'll pull context, coach you, and sync updates to MeraCRM.";
 
     const stageLabel = slots.stage || (deal && deal.stage) || "";
     const amtVal = slots.amount || (deal && deal.amount);
@@ -2665,6 +2688,9 @@
           <span>Meeting booked · ${escapeHtml(formatBookedDateTime(sched.start))}</span>
         </div>`
       : "";
+
+    const isSyncedThisSession =
+      state.coachLastSyncedId === session.session_id || Boolean(session.synced && session.synced.ok);
 
     const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
     const lastRoleIsCoach = Boolean(lastMsg && lastMsg.role === "coach");
@@ -2687,7 +2713,7 @@
       <div class="coach-session-header">
         <button id="btn-coach-back" class="back-btn" type="button">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
-          <span>Coach</span>
+          <span>AI Agent</span>
         </button>
 
         <div class="coach-customer-head">
@@ -2706,6 +2732,18 @@
               tier: conv.tier,
               movement: conv.movement,
             })}
+          </div>
+          <div class="coach-crm-sync-bar">
+            <div class="coach-crm-sync-row">
+              <button id="btn-coach-sync-crm" class="btn btn-primary btn-sm" type="button" ${state.coachSyncBusy ? "disabled" : ""}>
+                ${state.coachSyncBusy ? "Syncing…" : isSyncedThisSession ? "Synced ✓ · Sync again" : "Sync to CRM"}
+              </button>
+              ${
+                isSyncedThisSession
+                  ? `<button id="btn-coach-view-crm" class="text-link" type="button">View in CRM →</button>`
+                  : `<span class="coach-crm-sync-meta">Or say “sync to CRM”</span>`
+              }
+            </div>
           </div>
           <div class="coach-accordions-area">
             ${renderCoachInsightsAccordions(session)}
@@ -2741,7 +2779,7 @@
                     <line x1="3" y1="10" x2="21" y2="10"></line>
                   </svg>
                 </button>
-                <button id="btn-coach-save-note" class="composer-tool-btn" type="button" aria-label="Save private note" title="Save private note">
+                <button id="btn-coach-save-note" class="composer-tool-btn" type="button" aria-label="Save note to CRM" title="Save note to CRM">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                     <polyline points="14 2 14 8 20 8"></polyline>
@@ -2750,12 +2788,12 @@
                   </svg>
                 </button>
                 <div class="composer-input-wrap">
-                  <label for="coach-chat-input" class="sr-only">Message your coach</label>
+                  <label for="coach-chat-input" class="sr-only">Message AI Agent</label>
                   <input
                     id="coach-chat-input"
                     class="composer-input"
                     type="text"
-                    placeholder="Message your coach"
+                    placeholder="Tell AI what happened, or say “sync to CRM”…"
                     autocomplete="off"
                   />
                   <button id="btn-coach-send" class="composer-send-btn" type="button" aria-label="Send message">
@@ -2787,6 +2825,19 @@
     const backBtn = el("btn-coach-back");
     if (backBtn) {
       backBtn.addEventListener("click", () => showCoachPicker());
+    }
+
+    const syncBtn = el("btn-coach-sync-crm");
+    if (syncBtn) {
+      syncBtn.addEventListener("click", syncCoachToCrm);
+    }
+
+    const viewCrmBtn = el("btn-coach-view-crm");
+    if (viewCrmBtn) {
+      viewCrmBtn.addEventListener("click", () => {
+        state.crmTab = "captures";
+        switchScreen("crm");
+      });
     }
 
     // Accordions (single open at a time)
@@ -2835,6 +2886,45 @@
     const saveBtn = el("btn-coach-save-note");
     if (saveBtn) {
       saveBtn.addEventListener("click", saveCoachPrivateNote);
+    }
+  }
+
+  async function syncCoachToCrm() {
+    if (!state.coachSession || state.coachSyncBusy) return;
+    state.coachSyncBusy = true;
+    const btns = [el("btn-coach-sync-crm"), el("btn-call-notes-sync")].filter(Boolean);
+    btns.forEach((b) => {
+      b.disabled = true;
+      b.textContent = "Syncing…";
+    });
+    try {
+      const res = await apiJson(
+        `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/sync-crm`,
+        { method: "POST" }
+      );
+      if (res && res.session) {
+        state.coachSession = res.session;
+      }
+      state.coachLastSyncedId = state.coachSession.session_id;
+      const summary = (res && res.written && res.written.length)
+        ? `Synced to MeraCRM · ${res.written[0]}`
+        : "Synced to MeraCRM";
+      showToast(summary);
+      renderCoachSession(state.coachSession);
+      if (state.coachVoice.notesOpen) {
+        renderCallNotesSheet();
+      }
+      refreshStatsSilent();
+      loadDashboard();
+      loadCrmOverview();
+    } catch (err) {
+      showToast(err.message || "Could not sync to CRM. Mention a customer first.", true);
+      btns.forEach((b) => {
+        b.disabled = false;
+        b.textContent = "Sync to CRM";
+      });
+    } finally {
+      state.coachSyncBusy = false;
     }
   }
 
@@ -2890,6 +2980,13 @@
         }
       );
       state.coachSession = updated;
+      if (updated && updated.synced && updated.synced.ok) {
+        state.coachLastSyncedId = updated.session_id;
+        showToast("Synced to MeraCRM");
+        refreshStatsSilent();
+        loadDashboard();
+        loadCrmOverview();
+      }
       renderCoachSession(updated, { keepFocus: true });
     } catch (err) {
       showToast(err.message || "Could not send message.", true);
@@ -2953,6 +3050,8 @@
         renderCallNotesSheet();
       }
       showToast("Meeting booked");
+      loadDashboard();
+      loadCrmOverview();
     } catch (err) {
       showToast(err.message || "Could not book meeting.", true);
     } finally {
@@ -2978,10 +3077,11 @@
       if (state.coachVoice.notesOpen) {
         renderCallNotesSheet();
       }
-      showToast("Private note saved to CRM");
+      showToast("Note saved to MeraCRM");
       refreshStatsSilent();
+      loadCrmOverview();
     } catch (err) {
-      showToast(err.message || "Could not save private note.", true);
+      showToast(err.message || "Could not save note.", true);
     } finally {
       btns.forEach((b) => {
         b.disabled = false;
@@ -3808,9 +3908,9 @@
       : `<div class="caption">No history recorded yet.</div>`;
 
     const sections = [
-      { key: "activity", title: "Activity", summary: activityCount ? String(activityCount) : "", body: activityHtml },
-      { key: "notes", title: "Notes", summary: notes.length ? String(notes.length) : "", body: `${notesRowsHtml}${showAllBtnHtml}` },
-      { key: "history", title: "History", summary: "", body: historyHtml },
+      { key: "notes", title: "Notes", summary: notes.length ? String(notes.length) : "", body: `${notesRowsHtml}${showAllBtnHtml}`, defaultOpen: notes.length > 0 },
+      { key: "activity", title: "Activity", summary: activityCount ? String(activityCount) : "", body: activityHtml, defaultOpen: activityCount > 0 },
+      { key: "history", title: "History", summary: "", body: historyHtml, defaultOpen: false },
     ];
 
     view.innerHTML = `
@@ -3839,15 +3939,15 @@
           ${sections
             .map(
               (s) => `
-              <div class="accordion-item" data-detail-acc="${s.key}">
-                <button type="button" class="accordion-trigger" aria-expanded="false" aria-controls="detail-panel-${s.key}">
+              <div class="accordion-item ${s.defaultOpen ? "open" : ""}" data-detail-acc="${s.key}">
+                <button type="button" class="accordion-trigger" aria-expanded="${s.defaultOpen ? "true" : "false"}" aria-controls="detail-panel-${s.key}">
                   <span class="accordion-title">${escapeHtml(s.title)}</span>
                   <span class="accordion-right">
                     ${s.summary ? `<span class="accordion-summary">${escapeHtml(s.summary)}</span>` : ""}
                     ${chevronDownSvg()}
                   </span>
                 </button>
-                <div id="detail-panel-${s.key}" class="accordion-panel hidden">
+                <div id="detail-panel-${s.key}" class="accordion-panel ${s.defaultOpen ? "" : "hidden"}">
                   ${s.body}
                 </div>
               </div>
@@ -3857,15 +3957,15 @@
         </div>
 
         <div class="detail-footer">
-          <button id="btn-detail-prep-call" class="btn btn-primary" type="button">Prep call</button>
-          <button id="btn-detail-log-note" class="btn btn-secondary" type="button">Log a note</button>
+          <button id="btn-detail-prep-call" class="btn btn-primary" type="button">Talk to AI Agent</button>
+          <button id="btn-detail-open-crm" class="btn btn-secondary" type="button">Open in MeraCRM</button>
         </div>
       </div>
     `;
 
     el("btn-back-pipeline").addEventListener("click", () => switchScreen("pipeline"));
 
-    // Accordions (collapsed by default)
+    // Accordions (Notes & Activity open by default so full history is immediately visible)
     view.querySelectorAll("#deal-detail-accordions .accordion-item").forEach((item) => {
       const trig = item.querySelector(".accordion-trigger");
       const panel = item.querySelector(".accordion-panel");
@@ -3921,11 +4021,16 @@
       }
     });
 
-    el("btn-detail-log-note").addEventListener("click", () => {
-      resetToNewNote();
-      switchScreen("note");
-      el("note-textarea").focus();
-    });
+    const openCrmBtn = el("btn-detail-open-crm");
+    if (openCrmBtn) {
+      openCrmBtn.addEventListener("click", () => {
+        state.crmTab = "notes";
+        state.crmSearch = cust.company || cust.name || "";
+        const searchInp = el("crm-search-input");
+        if (searchInp) searchInp.value = state.crmSearch;
+        switchScreen("crm");
+      });
+    }
   }
 
   // ===========================================================================
@@ -3968,7 +4073,8 @@
 
   function formatSourceLabel(src) {
     const map = {
-      voice_note: "Voice Capture",
+      voice_agent: "AI Agent",
+      voice_note: "AI Capture",
       manual_prospect: "Manual Prospect",
       manual_meeting: "Logged Meeting",
       field_visit: "Field Visit",
@@ -4006,12 +4112,380 @@
     }
   }
 
+  function showHomeOverview() {
+    state.homeKpiView = null;
+    const overview = el("home-overview");
+    const detail = el("home-kpi-detail");
+    if (overview) overview.classList.remove("hidden");
+    if (detail) detail.classList.add("hidden");
+  }
+
+  function openHomeKpiDetail(viewKey) {
+    state.homeKpiView = viewKey;
+    state.homeKpiMeetingFilter = "all";
+    const overview = el("home-overview");
+    const detail = el("home-kpi-detail");
+    if (overview) overview.classList.add("hidden");
+    if (detail) detail.classList.remove("hidden");
+    renderHomeKpiDetail();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function renderHomeKpiDetail() {
+    const box = el("home-kpi-detail");
+    const data = state.dashboard;
+    if (!box || !state.homeKpiView) return;
+    if (!data) {
+      box.innerHTML = `<div class="surface-card list-empty">Loading details…</div>`;
+      return;
+    }
+
+    const kpis = data.kpis || {};
+    const meetings = data.meetings || [];
+    const activities = data.activities || [];
+
+    if (state.homeKpiView === "meetings") {
+      const filter = state.homeKpiMeetingFilter || "all";
+      const filtered = meetings.filter((m) => {
+        if (filter === "due") return m.status === "overdue" || m.status === "due_today";
+        if (filter === "upcoming") return m.status === "upcoming";
+        if (filter === "completed") return m.status === "completed";
+        return true;
+      });
+
+      const cardsHtml = filtered.length
+        ? filtered
+            .map((m) => {
+              const dt = formatMeetingDayHour(m.start_at);
+              const whoLine = [
+                m.customer_name,
+                m.customer_title,
+                m.company,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const dealBits = [
+                m.deal_stage ? `${m.deal_stage}` : "",
+                m.deal_amount ? formatInr(m.deal_amount) : "",
+              ].filter(Boolean);
+              const aiLabel = m.status === "overdue" ? "Debrief with AI" : "Talk to AI";
+              return `
+                <article class="kpi-detail-card">
+                  <div class="kpi-detail-card-top">
+                    <div class="meeting-top" style="flex:1;min-width:0;">
+                      <div class="meeting-time-box">
+                        <div class="meeting-day">${escapeHtml(dt.day)}</div>
+                        <div class="meeting-hour">${escapeHtml(dt.hour)}</div>
+                      </div>
+                      <div class="kpi-detail-card-main">
+                        <div class="meeting-title-row">
+                          <span class="meeting-title">${escapeHtml(m.title)}</span>
+                          ${meetingStatusPill(m.status, m.status_label)}
+                          ${dealBits.length ? `<span class="pill pill-neutral">${escapeHtml(dealBits.join(" · "))}</span>` : ""}
+                        </div>
+                        <div class="meeting-meta">${escapeHtml(whoLine || "CRM Account")}${m.attendees ? ` · Attendees: ${escapeHtml(m.attendees)}` : ""}</div>
+                      </div>
+                    </div>
+                    <div class="kpi-detail-actions">
+                      <button class="btn btn-primary btn-xs kpi-ai-btn" data-cid="${m.customer_id || ""}" type="button">${escapeHtml(aiLabel)}</button>
+                      ${
+                        m.deal_id
+                          ? `<button class="btn btn-secondary btn-xs kpi-deal-btn" data-did="${m.deal_id}" type="button">Open deal</button>`
+                          : ""
+                      }
+                    </div>
+                  </div>
+                  ${
+                    m.deal_last_note
+                      ? `<div class="kpi-detail-note">
+                          <div class="kpi-detail-note-label">Latest CRM context</div>
+                          <div>${escapeHtml(m.deal_last_note)}</div>
+                        </div>`
+                      : ""
+                  }
+                </article>
+              `;
+            })
+            .join("")
+        : `<div class="surface-card list-empty">No meetings match this filter.</div>`;
+
+      box.innerHTML = `
+        <div class="kpi-detail-header">
+          <button id="btn-kpi-back-home" class="back-btn" type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            <span>Home</span>
+          </button>
+          <div class="kpi-detail-title-row">
+            <div>
+              <h1 class="h1">Meetings This Week (${escapeHtml(kpis.meetings_this_week || 0)})</h1>
+              <p class="page-sub">Every scheduled &amp; recent customer meeting, deal context, and AI debrief status</p>
+            </div>
+            <button id="btn-kpi-start-ai" class="btn btn-primary btn-sm" type="button">Talk to AI Agent</button>
+          </div>
+        </div>
+
+        <div class="kpi-summary-strip">
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(kpis.meetings_this_week || 0)}</div>
+            <div class="crm-stat-lbl">This week</div>
+          </div>
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(kpis.meetings_due || 0)}</div>
+            <div class="crm-stat-lbl">Due / Today</div>
+          </div>
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(kpis.meetings_upcoming || 0)}</div>
+            <div class="crm-stat-lbl">Upcoming</div>
+          </div>
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(kpis.meetings_completed || 0)}</div>
+            <div class="crm-stat-lbl">Completed</div>
+          </div>
+        </div>
+
+        <div class="kpi-detail-section-head">
+          <div id="kpi-meeting-filters" class="filter-pills" role="group" aria-label="Filter weekly meetings">
+            <button class="filter-pill ${filter === "all" ? "active" : ""}" data-filter="all" type="button">All (${meetings.length})</button>
+            <button class="filter-pill ${filter === "due" ? "active" : ""}" data-filter="due" type="button">Due (${kpis.meetings_due || 0})</button>
+            <button class="filter-pill ${filter === "upcoming" ? "active" : ""}" data-filter="upcoming" type="button">Upcoming (${kpis.meetings_upcoming || 0})</button>
+            <button class="filter-pill ${filter === "completed" ? "active" : ""}" data-filter="completed" type="button">Completed (${kpis.meetings_completed || 0})</button>
+          </div>
+        </div>
+
+        <div class="kpi-detail-list">${cardsHtml}</div>
+      `;
+
+      box.querySelectorAll("#kpi-meeting-filters .filter-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.homeKpiMeetingFilter = btn.dataset.filter || "all";
+          renderHomeKpiDetail();
+        });
+      });
+    } else if (state.homeKpiView === "due") {
+      const unloggedMeetings = meetings.filter((m) => m.status === "overdue");
+      const openTasks = activities.filter((a) => a.status !== "done");
+      const doneTasks = activities.filter((a) => a.status === "done");
+      const totalDue = openTasks.length + unloggedMeetings.length;
+
+      const unloggedHtml = unloggedMeetings.length
+        ? unloggedMeetings
+            .map((m) => {
+              const dt = formatMeetingDayHour(m.start_at);
+              return `
+                <article class="kpi-detail-card">
+                  <div class="kpi-detail-card-top">
+                    <div class="kpi-detail-card-main">
+                      <div class="meeting-title-row">
+                        <span class="meeting-title">${escapeHtml(m.title)}</span>
+                        <span class="pill pill-danger">Debrief due</span>
+                      </div>
+                      <div class="meeting-meta">${escapeHtml([m.customer_name, m.company, `${dt.day} ${dt.hour}`].filter(Boolean).join(" · "))}</div>
+                    </div>
+                    <div class="kpi-detail-actions">
+                      <button class="btn btn-primary btn-xs kpi-ai-btn" data-cid="${m.customer_id || ""}" type="button">Debrief with AI</button>
+                      ${
+                        m.deal_id
+                          ? `<button class="btn btn-secondary btn-xs kpi-deal-btn" data-did="${m.deal_id}" type="button">Open deal</button>`
+                          : ""
+                      }
+                    </div>
+                  </div>
+                  ${
+                    m.deal_last_note
+                      ? `<div class="kpi-detail-note">
+                          <div class="kpi-detail-note-label">Previous CRM note</div>
+                          <div>${escapeHtml(m.deal_last_note)}</div>
+                        </div>`
+                      : ""
+                  }
+                </article>
+              `;
+            })
+            .join("")
+        : `<div class="surface-card list-empty">All recent meetings are debriefed.</div>`;
+
+      const renderTaskCard = (a, isDone) => {
+        const urgencyTone = isDone
+          ? "pill-neutral"
+          : a.urgency === "overdue"
+          ? "pill-danger"
+          : a.urgency === "today"
+          ? "pill-warn"
+          : "pill-accent";
+        const urgencyLabel = isDone
+          ? `Done${a.due_date ? ` · ${a.due_date}` : ""}`
+          : a.urgency === "overdue"
+          ? `Overdue · ${a.due_date || ""}`
+          : a.urgency === "today"
+          ? "Due today"
+          : a.due_date
+          ? `Due ${a.due_date}`
+          : "Open";
+        const acctMeta = [
+          a.customer_name,
+          a.company,
+          a.deal_stage ? `${a.deal_stage}` : "",
+          a.deal_amount ? formatInr(a.deal_amount) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return `
+          <article class="kpi-detail-card ${isDone ? "is-done" : ""}">
+            <div class="kpi-detail-card-top">
+              <label style="display:flex;align-items:flex-start;gap:12px;flex:1;min-width:0;cursor:pointer;">
+                <input type="checkbox" class="task-check kpi-task-toggle" data-aid="${a.id}" ${isDone ? "checked" : ""} />
+                <span class="kpi-detail-card-main">
+                  <span class="meeting-title-row">
+                    <span class="task-title">${escapeHtml(a.title)}</span>
+                    <span class="pill ${urgencyTone}">${escapeHtml(urgencyLabel)}</span>
+                  </span>
+                  <span class="meeting-meta" style="display:block;">${escapeHtml(acctMeta || "CRM Account")}</span>
+                </span>
+              </label>
+              <div class="kpi-detail-actions">
+                ${
+                  a.customer_id
+                    ? `<button class="btn btn-secondary btn-xs kpi-ai-btn" data-cid="${a.customer_id}" type="button">Talk to AI</button>`
+                    : ""
+                }
+                ${
+                  a.deal_id
+                    ? `<button class="btn btn-ghost btn-xs kpi-deal-btn" data-did="${a.deal_id}" type="button">Deal</button>`
+                    : ""
+                }
+              </div>
+            </div>
+          </article>
+        `;
+      };
+
+      const openTasksHtml = openTasks.length
+        ? openTasks.map((a) => renderTaskCard(a, false)).join("")
+        : `<div class="surface-card list-empty">No open tasks due.</div>`;
+
+      const doneTasksHtml = doneTasks.length
+        ? doneTasks.map((a) => renderTaskCard(a, true)).join("")
+        : `<div class="surface-card list-empty">No completed activities yet.</div>`;
+
+      box.innerHTML = `
+        <div class="kpi-detail-header">
+          <button id="btn-kpi-back-home" class="back-btn" type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            <span>Home</span>
+          </button>
+          <div class="kpi-detail-title-row">
+            <div>
+              <h1 class="h1">Due &amp; Action Items (${escapeHtml(totalDue)})</h1>
+              <p class="page-sub">Unlogged meetings, open follow-up tasks by customer, and completed activity history</p>
+            </div>
+            <button id="btn-kpi-start-ai" class="btn btn-primary btn-sm" type="button">Talk to AI Agent</button>
+          </div>
+        </div>
+
+        <div class="kpi-summary-strip">
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(totalDue)}</div>
+            <div class="crm-stat-lbl">Total due</div>
+          </div>
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(unloggedMeetings.length)}</div>
+            <div class="crm-stat-lbl">Unlogged meetings</div>
+          </div>
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(kpis.overdue_tasks || 0)}</div>
+            <div class="crm-stat-lbl">Overdue tasks</div>
+          </div>
+          <div class="crm-stat-pill">
+            <div class="crm-stat-val">${escapeHtml(doneTasks.length)}</div>
+            <div class="crm-stat-lbl">Completed history</div>
+          </div>
+        </div>
+
+        ${
+          unloggedMeetings.length
+            ? `<div class="kpi-detail-section">
+                <div class="kpi-detail-section-head">
+                  <h2 class="h2">Meetings needing AI debrief (${unloggedMeetings.length})</h2>
+                </div>
+                <div class="kpi-detail-list">${unloggedHtml}</div>
+              </div>`
+            : ""
+        }
+
+        <div class="kpi-detail-section">
+          <div class="kpi-detail-section-head">
+            <h2 class="h2">Open follow-up tasks (${openTasks.length})</h2>
+          </div>
+          <div class="kpi-detail-list">${openTasksHtml}</div>
+        </div>
+
+        <div class="kpi-detail-section">
+          <div class="kpi-detail-section-head">
+            <h2 class="h2">Completed activity history (${doneTasks.length})</h2>
+            <span class="caption">Past milestones already logged in MeraCRM</span>
+          </div>
+          <div class="kpi-detail-list">${doneTasksHtml}</div>
+        </div>
+      `;
+    }
+
+    // Bind drill-down actions
+    const backBtn = el("btn-kpi-back-home");
+    if (backBtn) backBtn.addEventListener("click", showHomeOverview);
+
+    const startAiBtn = el("btn-kpi-start-ai");
+    if (startAiBtn) {
+      startAiBtn.addEventListener("click", () => {
+        switchScreen("coach");
+        startCoachSession(null);
+      });
+    }
+
+    box.querySelectorAll(".kpi-ai-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = btn.dataset.cid ? Number(btn.dataset.cid) : null;
+        switchScreen("coach");
+        startCoachSession(cid);
+      });
+    });
+
+    box.querySelectorAll(".kpi-deal-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const did = Number(btn.dataset.did);
+        if (did) {
+          switchScreen("pipeline");
+          openDealDetail(did);
+        }
+      });
+    });
+
+    box.querySelectorAll(".kpi-task-toggle").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        const aid = Number(chk.dataset.aid);
+        const nextStatus = chk.checked ? "done" : "open";
+        try {
+          await apiJson(`/api/activities/${aid}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: nextStatus }),
+          });
+          showToast(nextStatus === "done" ? "Task completed in CRM" : "Task reopened");
+          await loadDashboard();
+          if (state.crmData) loadCrmOverview();
+        } catch (err) {
+          chk.checked = !chk.checked;
+          showToast(err.message || "Could not update task.", true);
+        }
+      });
+    });
+  }
+
   function renderHomeKpis(kpis) {
     const grid = el("home-kpi-grid");
     if (!grid || !kpis) return;
 
     grid.innerHTML = `
-      <div class="kpi-card">
+      <button id="kpi-btn-meetings" class="kpi-card" type="button">
         <div class="kpi-top">
           <span class="kpi-label">Meetings</span>
           ${
@@ -4021,10 +4495,13 @@
           }
         </div>
         <div class="kpi-value">${escapeHtml(kpis.meetings_this_week)}</div>
-        <div class="kpi-sub">${kpis.meetings_upcoming} upcoming · ${kpis.meetings_completed} done</div>
-      </div>
+        <div class="kpi-sub-row">
+          <span class="kpi-sub">${kpis.meetings_upcoming} upcoming · ${kpis.meetings_completed} done</span>
+          <span class="kpi-arrow" aria-hidden="true">→</span>
+        </div>
+      </button>
 
-      <div class="kpi-card">
+      <button id="kpi-btn-due" class="kpi-card" type="button">
         <div class="kpi-top">
           <span class="kpi-label">Due</span>
           ${
@@ -4034,8 +4511,11 @@
           }
         </div>
         <div class="kpi-value">${escapeHtml(kpis.open_tasks + kpis.meetings_overdue)}</div>
-        <div class="kpi-sub">${kpis.open_tasks} tasks · ${kpis.meetings_overdue} unlogged</div>
-      </div>
+        <div class="kpi-sub-row">
+          <span class="kpi-sub">${kpis.open_tasks} tasks · ${kpis.meetings_overdue} unlogged</span>
+          <span class="kpi-arrow" aria-hidden="true">→</span>
+        </div>
+      </button>
 
       <button id="kpi-btn-pipeline" class="kpi-card" type="button">
         <div class="kpi-top">
@@ -4043,7 +4523,10 @@
           <span class="kpi-chip tone-accent">${kpis.hot_deals} hot</span>
         </div>
         <div class="kpi-value">${escapeHtml(formatCompactInr(kpis.open_pipeline_inr))}</div>
-        <div class="kpi-sub">${kpis.active_deals} deals</div>
+        <div class="kpi-sub-row">
+          <span class="kpi-sub">${kpis.active_deals} deals</span>
+          <span class="kpi-arrow" aria-hidden="true">→</span>
+        </div>
       </button>
 
       <button id="kpi-btn-crm" class="kpi-card" type="button">
@@ -4052,10 +4535,17 @@
           <span class="kpi-chip tone-accent">${Math.round(Number(kpis.minutes_saved || 0))}m saved</span>
         </div>
         <div class="kpi-value">${escapeHtml(kpis.voice_captures)}</div>
-        <div class="kpi-sub">Open MeraCRM →</div>
+        <div class="kpi-sub-row">
+          <span class="kpi-sub">MeraCRM captures</span>
+          <span class="kpi-arrow" aria-hidden="true">→</span>
+        </div>
       </button>
     `;
 
+    const mtgBtn = el("kpi-btn-meetings");
+    if (mtgBtn) mtgBtn.addEventListener("click", () => openHomeKpiDetail("meetings"));
+    const dueBtn = el("kpi-btn-due");
+    if (dueBtn) dueBtn.addEventListener("click", () => openHomeKpiDetail("due"));
     const pipeBtn = el("kpi-btn-pipeline");
     if (pipeBtn) pipeBtn.addEventListener("click", () => switchScreen("pipeline"));
     const crmBtn = el("kpi-btn-crm");
@@ -4074,20 +4564,13 @@
       openDealDetail(Number(action.deal_id));
       return;
     }
-    if (action.type === "coach") {
+    if (action.type === "coach" || action.type === "log") {
       switchScreen("coach");
       if (action.customer_id) {
         startCoachSession(Number(action.customer_id));
       } else {
-        showCoachPicker();
+        startCoachSession(null);
       }
-    } else if (action.type === "log") {
-      resetToNewNote();
-      switchScreen("note");
-      if (action.prefill) {
-        el("note-textarea").value = action.prefill;
-      }
-      el("note-textarea").focus();
     } else if (action.type === "deal" && action.deal_id) {
       switchScreen("pipeline");
       openDealDetail(Number(action.deal_id));
@@ -4111,12 +4594,13 @@
     const rawTitle = n.title || "";
     const shortTitle = rawTitle
       .replace(/^Log call notes for\s+/i, "")
+      .replace(/^Debrief meeting with\s+/i, "")
       .replace(/^Prep before meeting\s+/i, "")
       .replace(/^Prepare for\s+/i, "")
       .replace(/^Follow up on\s+/i, "");
     const cta =
       n.kind === "log_meeting"
-        ? "Log"
+        ? "Debrief"
         : n.kind === "prep_meeting"
         ? "Prep"
         : n.kind === "task_overdue" || n.kind === "task_due"
@@ -4124,7 +4608,7 @@
         : "Open";
     const shortBadge =
       n.kind === "log_meeting"
-        ? "Log call"
+        ? "AI debrief"
         : n.kind === "task_overdue"
         ? "Overdue"
         : n.kind === "task_due"
@@ -4215,21 +4699,18 @@
             </div>
             <div class="compact-row-right">
               ${meetingStatusPill(m.status, shortStatus)}
-              <button class="btn btn-ghost btn-xs mtg-log-btn" data-title="${escapeHtml(m.title)}" data-who="${escapeHtml(m.customer_name || "")}" data-company="${escapeHtml(m.company || "")}" type="button">Log</button>
+              <button class="btn btn-ghost btn-xs mtg-ai-btn" data-cid="${m.customer_id || ""}" type="button">AI</button>
             </div>
           </div>
         `;
       })
       .join("");
 
-    box.querySelectorAll(".mtg-log-btn").forEach((btn) => {
+    box.querySelectorAll(".mtg-ai-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        resetToNewNote();
-        switchScreen("note");
-        const who = btn.dataset.who;
-        const company = btn.dataset.company;
-        el("note-textarea").value = `Met ${who || "client"}${company ? ` at ${company}` : ""}. `;
-        el("note-textarea").focus();
+        const cid = btn.dataset.cid ? Number(btn.dataset.cid) : null;
+        switchScreen("coach");
+        startCoachSession(cid);
       });
     });
   }
@@ -4242,6 +4723,9 @@
       renderHomeKpis(data.kpis);
       renderHomeNotifications(data.notifications);
       renderHomeMeetings(data.meetings);
+      if (state.homeKpiView) {
+        renderHomeKpiDetail();
+      }
     } catch (err) {
       if (!state.dashboard) {
         showToast(err.message || "Could not load dashboard.", true);
@@ -4433,23 +4917,30 @@
     const strip = el("crm-summary-strip");
     if (!strip || !summary) return;
     const items = [
-      { label: "Voice Captures", val: summary.voice_captures },
-      { label: "Contacts", val: summary.customers },
-      { label: "Deals", val: summary.deals },
-      { label: "Meetings", val: summary.events },
-      { label: "Open Tasks", val: summary.open_tasks },
-      { label: "CRM Notes", val: summary.notes },
+      { label: "AI Captures", val: summary.voice_captures, tab: "captures" },
+      { label: "Contacts", val: summary.customers, tab: "contacts" },
+      { label: "Deals", val: summary.deals, tab: "deals" },
+      { label: "Meetings", val: summary.events, tab: "activity" },
+      { label: "Open Tasks", val: summary.open_tasks, tab: "activity" },
+      { label: "CRM Notes", val: summary.notes, tab: "notes" },
     ];
     strip.innerHTML = items
       .map(
         (it) => `
-        <div class="crm-stat-pill">
+        <button class="crm-stat-pill" data-jump-tab="${it.tab}" type="button" style="text-align:left;cursor:pointer;">
           <div class="crm-stat-val">${escapeHtml(it.val)}</div>
           <div class="crm-stat-lbl">${escapeHtml(it.label)}</div>
-        </div>
+        </button>
       `
       )
       .join("");
+
+    strip.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.crmTab = btn.dataset.jumpTab || "captures";
+        renderCrmView();
+      });
+    });
   }
 
   function renderCrmView() {
@@ -4478,7 +4969,7 @@
       if (!captures.length) {
         box.innerHTML = `
           <div class="surface-card list-empty">
-            No voice agent captures match your filter yet. Record a call in the <strong>Log</strong> tab or start a <strong>Coach</strong> session to watch structured CRM fields populate here automatically.
+            No AI captures match your filter yet. Start a conversation in <strong>AI Agent</strong> and say “sync to CRM” to see structured CRM updates here.
           </div>
         `;
         return;
@@ -4496,7 +4987,7 @@
             c.status === "confirmed"
               ? "Synced to CRM"
               : c.status === "synced"
-              ? "Coach synced"
+              ? "AI synced"
               : c.status;
           return `
             <article class="capture-card">
@@ -4504,7 +4995,7 @@
                 <div class="capture-card-id">
                   <span class="pill pill-neutral">${escapeHtml(c.channel)}</span>
                   <span class="pill ${statusTone}">${escapeHtml(statusText)}</span>
-                  <span class="caption">${escapeHtml(c.rep || "Priya")} · ${escapeHtml(formatBookedDateTime(c.timestamp))} · Engine: ${escapeHtml(engineDisplayName(c.engine))}</span>
+                  <span class="caption">${escapeHtml(c.rep || "Priya")} · ${escapeHtml(formatBookedDateTime(c.timestamp))}</span>
                 </div>
                 <div class="meeting-actions">
                   ${
@@ -4514,14 +5005,14 @@
                   }
                   ${
                     c.customer_id
-                      ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${c.customer_id}" type="button">Coach</button>`
+                      ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${c.customer_id}" type="button">Talk to AI</button>`
                       : ""
                   }
                 </div>
               </div>
 
               <div class="capture-transcript-box">
-                <div class="capture-transcript-label">Voice / Agent Input Captured</div>
+                <div class="capture-transcript-label">Conversation Captured</div>
                 <div class="capture-transcript-text">“${escapeHtml(c.transcript)}”</div>
               </div>
 
@@ -4573,7 +5064,7 @@
               ${contacts
                 .map((c) => {
                   const srcTone =
-                    c.source === "voice_note"
+                    c.source === "voice_agent" || c.source === "voice_note"
                       ? "pill-accent"
                       : c.source === "manual_prospect" || c.source === "manual_meeting"
                       ? "pill-warn"
@@ -4601,7 +5092,7 @@
                       </td>
                       <td>
                         <div class="meeting-actions" style="justify-content:flex-start;">
-                          <button class="btn btn-secondary btn-xs crm-open-coach" data-cid="${c.id}" type="button">Coach</button>
+                          <button class="btn btn-secondary btn-xs crm-open-coach" data-cid="${c.id}" type="button">Talk to AI</button>
                           ${
                             c.deal_id
                               ? `<button class="btn btn-ghost btn-xs crm-open-deal" data-did="${c.deal_id}" type="button">Deal</button>`
@@ -4703,7 +5194,7 @@
                   <input type="checkbox" class="task-check crm-task-toggle" data-aid="${a.id}" ${isDone ? "checked" : ""} />
                   <span class="row-body">
                     <span class="task-title" style="display:block;">${escapeHtml(a.title)}</span>
-                    <span class="caption">${escapeHtml([a.company || a.customer_name, a.due_date ? `Due ${a.due_date}` : ""].filter(Boolean).join(" · "))}</span>
+                    <span class="caption">${escapeHtml([a.company || a.customer_name, a.deal_stage ? a.deal_stage : "", a.due_date ? `${isDone ? "Done" : "Due"} ${a.due_date}` : ""].filter(Boolean).join(" · "))}</span>
                   </span>
                 </label>
               `;
@@ -4717,7 +5208,7 @@
             <div class="panel-head">
               <div>
                 <h2 class="h2">Meetings (${events.length})</h2>
-                <p class="caption">Calendar events captured via voice, coach, or manual log</p>
+                <p class="caption">Calendar events captured via AI Agent and CRM</p>
               </div>
             </div>
             <div class="meeting-list">${eventsHtml}</div>
@@ -4726,12 +5217,52 @@
           <div class="surface-card home-panel">
             <div class="panel-head">
               <div>
-                <h2 class="h2">Follow-up tasks (${activities.length})</h2>
-                <p class="caption">Check off tasks to sync status with Home notifications</p>
+                <h2 class="h2">Activities &amp; Follow-ups (${activities.length})</h2>
+                <p class="caption">Open tasks &amp; completed historical milestones</p>
               </div>
             </div>
             <div class="notif-list">${tasksHtml}</div>
           </div>
+        </div>
+      `;
+    } else if (state.crmTab === "notes") {
+      const notes = (data.notes || []).filter((n) => matchesCrmQuery(n, q));
+      if (!notes.length) {
+        box.innerHTML = `<div class="surface-card list-empty">No historical CRM notes match your filter.</div>`;
+        return;
+      }
+
+      box.innerHTML = `
+        <div class="crm-notes-grid">
+          ${notes
+            .map((n) => {
+              const accountLine = [n.customer_name, n.company].filter(Boolean).join(" · ");
+              return `
+                <article class="crm-note-card">
+                  <div class="crm-note-head">
+                    <div class="capture-card-id">
+                      <span class="td-strong">${escapeHtml(accountLine || "CRM Account")}</span>
+                      ${n.deal_stage ? `<span class="pill pill-neutral">${escapeHtml(n.deal_stage)}</span>` : ""}
+                      <span class="caption">${escapeHtml(n.rep || "Priya")} · ${escapeHtml(formatShortDate(n.created_at))}</span>
+                    </div>
+                    <div class="meeting-actions">
+                      ${
+                        n.deal_id
+                          ? `<button class="btn btn-secondary btn-xs crm-open-deal" data-did="${n.deal_id}" type="button">Open deal</button>`
+                          : ""
+                      }
+                      ${
+                        n.customer_id
+                          ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${n.customer_id}" type="button">Talk to AI</button>`
+                          : ""
+                      }
+                    </div>
+                  </div>
+                  <div class="crm-note-body">${escapeHtml(n.body)}</div>
+                </article>
+              `;
+            })
+            .join("")}
         </div>
       `;
     }
@@ -4761,6 +5292,7 @@
           });
           showToast(nextStatus === "done" ? "Task completed in CRM" : "Task reopened");
           loadCrmOverview();
+          loadDashboard();
         } catch (err) {
           chk.checked = !chk.checked;
           showToast(err.message || "Could not update task.", true);
@@ -4868,23 +5400,27 @@
       }
     });
 
-    // Primary tabs
+    // Primary tabs (4 tabs: Home, AI Agent, Pipeline, CRM)
     el("nav-home").addEventListener("click", () => switchScreen("home"));
     el("nav-coach").addEventListener("click", () => switchScreen("coach"));
-    el("nav-note").addEventListener("click", () => switchScreen("note"));
     el("nav-pipeline").addEventListener("click", () => switchScreen("pipeline"));
     el("nav-crm").addEventListener("click", () => switchScreen("crm"));
 
-    // Home actions (voice-first)
-    el("btn-home-voice-log").addEventListener("click", () => {
-      resetToNewNote();
-      switchScreen("note");
-      el("note-textarea").focus();
-    });
-    el("btn-home-coach").addEventListener("click", () => {
-      switchScreen("coach");
-      showCoachPicker();
-    });
+    // Home actions (Conversational AI-first)
+    const aiStartBtn = el("btn-home-ai-start");
+    if (aiStartBtn) {
+      aiStartBtn.addEventListener("click", () => {
+        switchScreen("coach");
+        startCoachSession(null);
+      });
+    }
+    const homeCoachBtn = el("btn-home-coach");
+    if (homeCoachBtn) {
+      homeCoachBtn.addEventListener("click", () => {
+        switchScreen("coach");
+        showCoachPicker();
+      });
+    }
 
     document.querySelectorAll("#home-meeting-filters .filter-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -4899,11 +5435,13 @@
     });
 
     // Sample CRM actions
-    el("btn-crm-test-voice").addEventListener("click", () => {
-      resetToNewNote();
-      switchScreen("note");
-      el("note-textarea").focus();
-    });
+    const crmAiBtn = el("btn-crm-test-voice");
+    if (crmAiBtn) {
+      crmAiBtn.addEventListener("click", () => {
+        switchScreen("coach");
+        startCoachSession(null);
+      });
+    }
     document.querySelectorAll("#crm-subtabs .filter-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.crmTab = btn.dataset.crmTab || "captures";
@@ -4915,7 +5453,7 @@
       renderCrmView();
     });
 
-    // Coach picker
+    // AI Agent picker
     el("coach-customer-search").addEventListener("input", (ev) => {
       runCoachCustomerSearch(ev.target.value);
     });
@@ -4929,14 +5467,6 @@
       }
     });
     el("btn-sheet-book").addEventListener("click", submitScheduleMeeting);
-
-    // Log tab
-    el("btn-mic").addEventListener("click", toggleMic);
-    el("btn-demo-note").addEventListener("click", () => {
-      el("note-textarea").value = DEMO_NOTE;
-      el("note-textarea").focus();
-    });
-    el("btn-submit-note").addEventListener("click", submitTypedNote);
 
     // Pipeline segmented filter
     document.querySelectorAll("#tier-filters .seg-btn").forEach((btn) => {

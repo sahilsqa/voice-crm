@@ -453,5 +453,15 @@ def coach_save_note(session_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/coach/{session_id}/sync-crm")
+def coach_sync_crm(session_id: str) -> dict[str, Any]:
+    try:
+        return coach.sync_to_crm(session_id=session_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 if __name__ == "__main__":
     uvicorn.run("app.main:app", host="0.0.0.0", port=get_port(), reload=False)
