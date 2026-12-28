@@ -180,8 +180,9 @@ The **Coach** tab supports hands-free, multi-turn voice calls powered by **Sarva
   - **Session notes sheet** (`#call-notes-sheet`): Opened from the top-right **Notes** pill or the bottom-right **Notes** button without leaving the call; shows the live win-chance bar, all four insight accordions (*Deal gaps*, *Best time to call*, *What to say*, *Why this score*), and working **Book meeting** and **Save note** actions.
 - **What happens each turn**:
   1. **Listening…** — The browser records your voice and monitors audio levels with WebAudio VAD (detects speech above RMS `0.02`, stops after `800 ms` of silence, with a `25 s` safety cap).
-  2. **Thinking…** — Audio is posted to `POST /api/coach/{session_id}/voice`, transcribed with Sarvam Saaras v4 (recordings over 30 s are automatically chunked into 25 s mono 16 kHz WAV segments via `ffmpeg`), passed through `coach.reply` for slot extraction and live conversion scoring, and synthesized into MP3 speech with Sarvam Bulbul v4 Flash.
-  3. **Speaking…** — Captions, the underlying chat thread, and the Session notes sheet update live while the coach's reply plays out loud and drives the waveform and orb rings; `200 ms` after playback finishes the call automatically resumes listening (unless muted). If TTS is unavailable, the reply still appears in the session and the call returns cleanly to text.
+  2. **Thinking…** — Audio is posted to `POST /api/coach/{session_id}/voice?speak=false` (fast path: skips blocking TTS so the transcript, coach reply, and captions return immediately after STT + LLM), transcribed with Sarvam Saaras v4 (recordings over 30 s are automatically chunked into 25 s mono 16 kHz WAV segments via `ffmpeg`), and passed through `coach.reply` for slot extraction and live conversion scoring.
+  3. **Speaking…** — Captions, the underlying chat thread, and the Session notes sheet update immediately while the browser streams MP3 speech from `GET /api/tts/stream?text=...` (Sarvam Bulbul v4 Flash streaming endpoint), driving the waveform and orb rings as soon as playback starts; `200 ms` after playback finishes the call automatically resumes listening (unless muted). If TTS is unavailable, the reply still appears in the session and the call returns cleanly to text.
+- **Streaming TTS & fast path**: The call UI uses `POST /api/coach/{session_id}/voice?speak=false` to display the reply caption as soon as STT + LLM finish, then streams audio via `GET /api/tts/stream` (`audio/mpeg`) so playback begins as chunks arrive instead of waiting for full MP3 synthesis.
 - **Estimated Sarvam API costs**: STT **₹0.49/min** (`saaras:v4`) + TTS **₹2 / 1,000 chars** (`bulbul:v4-flash`).
 
 ---
@@ -194,10 +195,11 @@ The **Coach** tab supports hands-free, multi-turn voice calls powered by **Sarva
 | `POST` | `/api/coach/start` | Start a session (`{customer_id?, rep?}`) and return full session payload |
 | `GET` | `/api/coach/{session_id}` | Fetch persisted session state |
 | `POST` | `/api/coach/{session_id}/reply` | Send rep message (`{message}`), extract slot updates, re-score conversion, and get coach reply |
-| `POST` | `/api/coach/{session_id}/voice` | Multipart voice turn (`audio`, optional `rep`): transcribe → coach reply → TTS MP3 (`transcript`, `session`, `audio_b64`, `mime`) |
+| `POST` | `/api/coach/{session_id}/voice` | Multipart voice turn (`audio`, optional `rep`, optional `?speak=false` to skip TTS): transcribe → coach reply → optional TTS MP3 (`transcript`, `session`, `audio_b64`, `mime`) |
 | `POST` | `/api/coach/{session_id}/schedule` | Book a meeting (`{start, title?, attendees?}`) into `events` & `activities` |
 | `POST` | `/api/coach/{session_id}/save-note` | Persist the session's private notes into CRM `notes` |
 | `POST` | `/api/tts` | Standalone text-to-speech (`{text, language?}`) returning `{audio_b64, mime}` (`501` if `SARVAM_API_KEY` is unset) |
+| `GET` | `/api/tts/stream` | Streaming text-to-speech (`?text=...&lang=...`) returning chunked `audio/mpeg` (`400` if empty, `501` if `SARVAM_API_KEY` is unset) |
 
 ---
 

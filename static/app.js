@@ -1240,10 +1240,12 @@
     }
     if (cv.audioEl) {
       try {
+        cv.audioEl.onplaying = null;
         cv.audioEl.onended = null;
         cv.audioEl.onerror = null;
         cv.audioEl.pause();
-        cv.audioEl.currentTime = 0;
+        cv.audioEl.removeAttribute("src");
+        cv.audioEl.load();
       } catch (_e) {
         // ignore audio stop errors
       }
@@ -1307,6 +1309,7 @@
     cv.muted = false;
     cv.phase = "connecting";
     cv.notesOpenAccordion = null;
+    getSharedPlaybackAudioCtx();
     seedCallCaptionsFromSession(state.coachSession);
     syncCallIdentity();
     ensureCallWaveformBars();
@@ -1351,7 +1354,7 @@
         }
         cleanupCoachVoiceMedia();
         cv.phase = "muted";
-      } else if (cv.phase === "speaking") {
+      } else if (cv.phase === "speaking" || cv.audioEl) {
         stopCoachAudioPlayback();
         cv.phase = "muted";
       }
@@ -1576,7 +1579,7 @@
     let res = null;
     try {
       res = await apiJson(
-        `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/voice`,
+        `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/voice?speak=false`,
         {
           method: "POST",
           body: fd,
@@ -1619,12 +1622,14 @@
       syncCallCaptions();
     }
 
+    let coachText = "";
     if (res && res.session) {
       state.coachSession = res.session;
       const msgs = res.session.messages || [];
       for (let i = msgs.length - 1; i >= 0; i -= 1) {
         if (msgs[i].role !== "rep" && msgs[i].content) {
-          cv.lastCoachCaption = msgs[i].content;
+          coachText = String(msgs[i].content).trim();
+          cv.lastCoachCaption = coachText;
           break;
         }
       }
@@ -1636,15 +1641,22 @@
       }
     }
 
-    if (!res || !res.audio_b64) {
+    const hasLegacyAudio = Boolean(res && res.audio_b64);
+    if (!hasLegacyAudio && !coachText) {
       endCoachCall();
       showToast("Voice reply unavailable — continuing in text");
       return;
     }
 
-    cv.phase = "speaking";
-    const mime = res.mime || "audio/mpeg";
-    const audio = new Audio(`data:${mime};base64,${res.audio_b64}`);
+    let audioSrc = "";
+    if (hasLegacyAudio) {
+      const mime = res.mime || "audio/mpeg";
+      audioSrc = `data:${mime};base64,${res.audio_b64}`;
+    } else {
+      audioSrc = "/api/tts/stream?text=" + encodeURIComponent(coachText) + "&t=" + Date.now();
+    }
+
+    const audio = new Audio(audioSrc);
     cv.audioEl = audio;
 
     // Attach shared AudioContext analyser to animate waveform + orb rings from live reply audio
@@ -1667,7 +1679,20 @@
       }
     }
 
-    syncCoachVoiceUi();
+    audio.onplaying = () => {
+      if (!cv.active || token !== cv.turnToken || cv.audioEl !== audio) return;
+      if (cv.muted) {
+        stopCoachAudioPlayback();
+        cv.phase = "muted";
+        syncCoachVoiceUi();
+        return;
+      }
+      if (playbackCtx && playbackCtx.state === "suspended" && typeof playbackCtx.resume === "function") {
+        playbackCtx.resume().catch(() => {});
+      }
+      cv.phase = "speaking";
+      syncCoachVoiceUi();
+    };
 
     audio.onended = () => {
       stopCoachAudioPlayback();
@@ -1688,26 +1713,27 @@
     audio.onerror = () => {
       stopCoachAudioPlayback();
       if (!cv.active || token !== cv.turnToken) return;
-      showToast("Could not play voice reply.", true);
-      if (cv.muted) {
-        cv.phase = "muted";
-        syncCoachVoiceUi();
-      } else {
-        startVoiceTurn();
-      }
+      endCoachCall();
+      showToast("Voice reply unavailable — continuing in text");
     };
 
     try {
       await audio.play();
     } catch (err) {
+      if (!cv.active || token !== cv.turnToken || cv.audioEl !== audio) return;
       stopCoachAudioPlayback();
-      if (!cv.active || token !== cv.turnToken) return;
-      showToast((err && err.message) || "Audio playback blocked.", true);
-      if (cv.muted) {
-        cv.phase = "muted";
-        syncCoachVoiceUi();
+      if (err && err.name === "AbortError") return;
+      if (err && err.name === "NotAllowedError") {
+        showToast((err && err.message) || "Audio playback blocked.", true);
+        if (cv.muted) {
+          cv.phase = "muted";
+          syncCoachVoiceUi();
+        } else {
+          startVoiceTurn();
+        }
       } else {
-        startVoiceTurn();
+        endCoachCall();
+        showToast("Voice reply unavailable — continuing in text");
       }
     }
   }

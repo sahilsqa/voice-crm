@@ -13,7 +13,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import coach, crm, llm, planner, predict, prep, stt, tts
@@ -137,6 +137,28 @@ def text_to_speech(req: TTSRequest) -> Any:
         "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
         "mime": "audio/mpeg",
     }
+
+
+@app.get("/api/tts/stream")
+def text_to_speech_stream(
+    text: str = Query(...),
+    lang: str | None = Query(default=None),
+) -> Any:
+    if not text or not text.strip():
+        raise HTTPException(status_code=400, detail="Text for speech synthesis cannot be empty.")
+
+    try:
+        chunks = tts.stream_synthesize(text, lang)
+    except tts.TTSUnavailableError as exc:
+        return JSONResponse(status_code=501, content={"ok": False, "detail": str(exc)})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return StreamingResponse(
+        chunks,
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/note")
@@ -289,6 +311,7 @@ async def coach_voice_turn(
     session_id: str,
     audio: UploadFile = File(...),
     rep: str = Form(default="Priya"),
+    speak: bool = Query(default=True),
 ) -> Any:
     _ = rep
     audio_bytes = await audio.read()
@@ -316,7 +339,7 @@ async def coach_voice_turn(
             break
 
     audio_b64: str | None = None
-    if coach_text:
+    if speak and coach_text:
         try:
             mp3_bytes = tts.synthesize(coach_text)
             audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")

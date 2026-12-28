@@ -275,3 +275,125 @@ def test_health_engines_sarvam(
     engines_sarvam = r_sarvam.json()["engines"]
     assert engines_sarvam["stt"] == "sarvam-saaras"
     assert engines_sarvam["tts"] == "sarvam-bulbul"
+
+
+def test_tts_stream_synthesize_and_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
+    with pytest.raises(tts.TTSUnavailableError):
+        tts.stream_synthesize("Hello")
+
+    monkeypatch.setenv("SARVAM_API_KEY", "test")
+    with pytest.raises(ValueError):
+        tts.stream_synthesize("   ***  ")
+
+    captured: dict[str, Any] = {"closed": False}
+
+    class FakeStreamResp:
+        status_code = 200
+
+        def __enter__(self) -> "FakeStreamResp":
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            captured["closed"] = True
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_bytes(self):
+            yield b"ID3"
+            yield b"-chunk1-"
+            yield b"chunk2"
+
+    def fake_stream(method: str, url: str, **kwargs: Any) -> FakeStreamResp:
+        captured["method"] = method
+        captured["url"] = url
+        captured["headers"] = kwargs.get("headers")
+        captured["json"] = kwargs.get("json")
+        captured["timeout"] = kwargs.get("timeout")
+        return FakeStreamResp()
+
+    monkeypatch.setattr(httpx, "stream", fake_stream)
+
+    long_text = "Hello **world** `code` " + ("x" * 700)
+    chunks = list(tts.stream_synthesize(long_text, language="hi-IN"))
+    assert chunks == [b"ID3", b"-chunk1-", b"chunk2"]
+    assert captured["closed"] is True
+    assert captured["method"] == "POST"
+    assert captured["url"].endswith("/text-to-speech/stream")
+    assert captured["headers"] == {
+        "api-subscription-key": "test",
+        "Content-Type": "application/json",
+    }
+    assert captured["json"]["text"].startswith("Hello world code ")
+    assert len(captured["json"]["text"]) <= tts.MAX_TTS_CHARS
+    assert captured["json"]["language_code"] == "hi-IN"
+    assert captured["json"]["model"] == "bulbul:v4-flash"
+    assert captured["json"]["speaker"] == "simran_en_customer"
+    assert captured["json"]["output_audio_codec"] == "mp3"
+    assert isinstance(captured["timeout"], httpx.Timeout)
+    assert captured["timeout"].connect == 10.0
+    assert captured["timeout"].read == 60.0
+
+
+def test_tts_stream_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 400 when text is empty
+    r_empty = client.get("/api/tts/stream", params={"text": "   "})
+    assert r_empty.status_code == 400
+
+    # 501 when SARVAM_API_KEY is unset
+    r_unavail = client.get("/api/tts/stream", params={"text": "hello"})
+    assert r_unavail.status_code == 501
+
+    seen: dict[str, Any] = {}
+
+    def fake_stream(text: str, language: str | None = None):
+        seen["text"] = text
+        seen["language"] = language
+        yield b"MP3-"
+        yield b"STREAM-"
+        yield b"OK"
+
+    monkeypatch.setattr(tts, "stream_synthesize", fake_stream)
+
+    r_ok = client.get("/api/tts/stream", params={"text": "hello", "lang": "en-IN"})
+    assert r_ok.status_code == 200
+    assert r_ok.headers["content-type"].startswith("audio/mpeg")
+    assert r_ok.headers.get("cache-control") == "no-store"
+    assert r_ok.content == b"MP3-STREAM-OK"
+    assert seen == {"text": "hello", "language": "en-IN"}
+
+
+def test_coach_voice_turn_speak_false_skips_tts(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = client.post("/api/coach/start", json={"customer_id": 4, "rep": "Priya"}).json()
+    sid = start["session_id"]
+
+    monkeypatch.setattr(
+        stt,
+        "transcribe",
+        lambda audio_bytes, mime="audio/webm": "Budget is around 15,000 per year",
+    )
+
+    def should_not_call_tts(*args: Any, **kwargs: Any) -> bytes:
+        raise AssertionError("tts.synthesize must not be called when speak=false")
+
+    monkeypatch.setattr(tts, "synthesize", should_not_call_tts)
+
+    resp = client.post(
+        f"/api/coach/{sid}/voice?speak=false",
+        data={"rep": "Priya"},
+        files={"audio": ("note.webm", b"fake-audio", "audio/webm")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["transcript"] == "Budget is around 15,000 per year"
+    assert body["audio_b64"] is None
+    assert body["mime"] == "audio/mpeg"
+    assert body["session"]["session_id"] == sid
+    assert body["session"]["messages"][-2]["role"] == "rep"
+    assert body["session"]["messages"][-2]["content"] == "Budget is around 15,000 per year"
+    assert body["session"]["messages"][-1]["role"] == "coach"
+    assert body["session"]["messages"][-1]["content"]

@@ -1,8 +1,9 @@
-"""Text-to-speech synthesis via Sarvam Bulbul v4 Flash REST API."""
+"""Text-to-speech synthesis via Sarvam Bulbul v4 Flash REST and streaming APIs."""
 
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterator
 import logging
 import re
 
@@ -17,7 +18,9 @@ from app.config import (
 
 logger = logging.getLogger("groundvoice.tts")
 
-SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
+SARVAM_BASE_URL = "https://api.sarvam.ai"
+SARVAM_TTS_URL = f"{SARVAM_BASE_URL}/text-to-speech"
+SARVAM_TTS_STREAM_URL = f"{SARVAM_BASE_URL}/text-to-speech/stream"
 MAX_TTS_CHARS = 600
 
 
@@ -32,8 +35,8 @@ def _clean_text(text: str) -> str:
     return cleaned[:MAX_TTS_CHARS].strip()
 
 
-def synthesize(text: str, language: str | None = None) -> bytes:
-    """Synthesize text into MP3 bytes using Sarvam Bulbul TTS."""
+def _prepare_request(text: str, language: str | None = None) -> tuple[str, dict[str, str]]:
+    """Validate API key and build Sarvam TTS request payload."""
     api_key = get_sarvam_api_key()
     if not api_key:
         raise TTSUnavailableError(
@@ -51,6 +54,12 @@ def synthesize(text: str, language: str | None = None) -> bytes:
         "speaker": get_tts_speaker(),
         "output_audio_codec": "mp3",
     }
+    return api_key, payload
+
+
+def synthesize(text: str, language: str | None = None) -> bytes:
+    """Synthesize text into MP3 bytes using Sarvam Bulbul TTS."""
+    api_key, payload = _prepare_request(text, language=language)
     headers = {"api-subscription-key": api_key}
 
     with httpx.Client(timeout=60.0) as client:
@@ -63,3 +72,26 @@ def synthesize(text: str, language: str | None = None) -> bytes:
         raise ValueError("Text-to-speech response contained no audio.")
 
     return base64.b64decode(audios[0])
+
+
+def stream_synthesize(text: str, language: str | None = None) -> Iterator[bytes]:
+    """Stream MP3 audio bytes using Sarvam Bulbul streaming TTS."""
+    api_key, payload = _prepare_request(text, language=language)
+    headers = {
+        "api-subscription-key": api_key,
+        "Content-Type": "application/json",
+    }
+    timeout = httpx.Timeout(60.0, connect=10.0)
+
+    def _iter_chunks() -> Iterator[bytes]:
+        with httpx.stream(
+            "POST",
+            SARVAM_TTS_STREAM_URL,
+            headers=headers,
+            json=payload,
+            timeout=timeout,
+        ) as resp:
+            resp.raise_for_status()
+            yield from resp.iter_bytes()
+
+    return _iter_chunks()
