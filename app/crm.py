@@ -1188,9 +1188,19 @@ def _build_voice_captures(conn: Any) -> list[dict[str, Any]]:
         captured_fields = []
         if cname or comp:
             captured_fields.append({"field": "Account", "value": f"{cname} · {comp}" if comp else cname})
+        if slots.get("role"):
+            captured_fields.append({"field": "Role", "value": str(slots["role"])})
         if slots.get("decision_maker"):
             captured_fields.append({"field": "Decision maker", "value": "Confirmed"})
-        if slots.get("amount"):
+        if slots.get("industry"):
+            captured_fields.append({"field": "Industry", "value": str(slots["industry"])})
+        if slots.get("employees"):
+            captured_fields.append({"field": "Employees", "value": str(slots["employees"])})
+        if slots.get("amount") and slots.get("budget") and str(slots["budget"]) != str(slots["amount"]):
+            captured_fields.append(
+                {"field": "Budget / Amount", "value": f"INR {int(slots['amount']):,} ({slots['budget']})"}
+            )
+        elif slots.get("amount"):
             captured_fields.append({"field": "Budget / Amount", "value": f"INR {int(slots['amount']):,}"})
         elif slots.get("budget"):
             captured_fields.append({"field": "Budget", "value": str(slots["budget"])})

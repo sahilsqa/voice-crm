@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import re
@@ -191,7 +192,11 @@ def _parse_inr_amount(text: str) -> int | None:
             return int(digits)
 
     # Match plain number followed by plan/deal/worth/annual/per year
-    m_ctx = re.search(r"\b(\d{1,3}(?:,\d{2,3})+|\d{4,8})\s+(?:annual|monthly|plan|package|deal|quote|proposal)\b", text, re.IGNORECASE)
+    m_ctx = re.search(
+        r"\b(\d{1,3}(?:,\d{2,3})+|\d{4,8})\s+(?:annual|annually|a\s+year|per\s+year|yearly|per\s+annum|monthly|plan|package|deal|quote|proposal|total)\b",
+        text,
+        re.IGNORECASE,
+    )
     if m_ctx:
         digits = m_ctx.group(1).replace(",", "")
         if digits.isdigit():
@@ -457,19 +462,100 @@ def _local_extract_prep(prompt: str) -> dict[str, Any]:
     }
 
 
-def _parse_coach_budget(text: str) -> int | None:
+_RATE_BUDGET_RE = re.compile(
+    r"\b(?:per\s+(?:employee|seat|user|person|head|staff|member|month)|a\s+month|monthly|each)\b"
+    r"|/\s*(?:month|mo|employee|seat|user)\b",
+    re.IGNORECASE,
+)
+
+_RATE_PHRASE_RE = re.compile(
+    r"((?:(?:₹|rs\.?|inr)\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|lakh|lakhs|lac|lacs))?"
+    r"(?:\s*(?:₹|rs\.?|inr|rupees))?\s*"
+    r"(?:per\s+(?:employee|seat|user|person|head|staff|member|month)|/\s*(?:month|mo|employee|seat|user)|a\s+month|monthly|each)"
+    r"(?:\s*(?:per\s+month|/\s*month|a\s+month|monthly))?)",
+    re.IGNORECASE,
+)
+
+_ROLE_MAP: dict[str, str] = {
+    "ceo": "CEO",
+    "chief executive officer": "CEO",
+    "cto": "CTO",
+    "chief technology officer": "CTO",
+    "cfo": "CFO",
+    "coo": "COO",
+    "md": "MD",
+    "managing director": "Managing Director",
+    "co-founder": "Co-Founder",
+    "cofounder": "Co-Founder",
+    "founder": "Founder",
+    "owner": "Owner",
+    "director": "Director",
+    "managing partner": "Managing Partner",
+    "partner": "Partner",
+    "proprietor": "Proprietor",
+    "vp": "VP",
+}
+
+_INDUSTRY_LABEL_MAP: dict[str, str] = {
+    "it": "IT",
+    "it services": "IT",
+    "it_services": "IT",
+    "software": "IT",
+    "saas": "IT",
+    "tech": "IT",
+    "technology": "IT",
+    "retail": "retail",
+    "manufacturing": "manufacturing",
+    "manufacturer": "manufacturing",
+    "factory": "manufacturing",
+    "healthcare": "healthcare",
+    "hospital": "healthcare",
+    "clinic": "healthcare",
+    "pharma": "pharma",
+    "pharmaceutical": "pharma",
+    "pharmaceuticals": "pharma",
+    "logistics": "logistics",
+    "freight": "logistics",
+    "cold chain": "logistics",
+    "education": "education",
+    "edtech": "education",
+    "finance": "finance",
+    "fintech": "finance",
+    "real estate": "real estate",
+    "textiles": "textiles",
+    "textile": "textiles",
+    "trading": "trading",
+    "trader": "trading",
+    "wholesale": "trading",
+    "distributor": "trading",
+    "interior": "interior_design",
+    "interior design": "interior_design",
+    "food": "food_processing",
+    "food processing": "food_processing",
+    "spice": "food_processing",
+}
+
+
+def _stable_index(seed_text: str, modulo: int) -> int:
+    if modulo <= 1:
+        return 0
+    digest = hashlib.md5((seed_text or "").encode("utf-8")).hexdigest()[:8]
+    return int(digest, 16) % modulo
+
+
+def _parse_coach_budget(text: str, last_asked_slot: str | None = None) -> int | None:
     amt = _parse_inr_amount(text)
     if amt is not None:
         return amt
     m_bud_lakh = re.search(
-        r"\b(?:budget|amount|price|pricing|quote|cost|spend|ticket|value)\s*(?:is|of|around|about|:|-|at)?\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|lac|lacs)\b",
+        r"\b(?:budget|amount|price|pricing|quote|cost|spend|ticket|value|about|around|roughly|approx(?:imately)?|total)\s*(?:is|of|around|about|:|-|at)?\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|lac|lacs)\b",
         text,
         re.IGNORECASE,
     )
     if m_bud_lakh:
         return int(round(float(m_bud_lakh.group(1)) * 100000))
     m_bud_k = re.search(
-        r"\b(?:budget|amount|price|pricing|quote|cost|spend|ticket|value)\s*(?:is|of|around|about|:|-|at)?\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*k\b",
+        r"\b(?:budget|amount|price|pricing|quote|cost|spend|ticket|value|about|around|roughly|approx(?:imately)?|total)\s*(?:is|of|around|about|:|-|at)?\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*k\b",
         text,
         re.IGNORECASE,
     )
@@ -484,38 +570,134 @@ def _parse_coach_budget(text: str) -> int | None:
         digits = m_bud.group(1).replace(",", "")
         if digits.isdigit():
             return int(digits)
+    m_approx = re.search(
+        r"\b(?:about|around|roughly|approx(?:imately)?|nearly|total(?:\s+is|\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{2,3})+|\d{4,10})\b"
+        r"(?!\s*(?:employees?|staff|people|users?|seats?|members?|team)\b)",
+        text,
+        re.IGNORECASE,
+    )
+    if m_approx:
+        digits = m_approx.group(1).replace(",", "")
+        if digits.isdigit():
+            return int(digits)
+    if last_asked_slot in ("amount", "budget"):
+        m_ctx_num = re.search(
+            r"\b(\d{1,3}(?:,\d{2,3})+|\d{3,10})\b"
+            r"(?!\s*(?:employees?|staff|people|users?|seats?|members?|team|days?|weeks?|months?)\b)",
+            text,
+            re.IGNORECASE,
+        )
+        if m_ctx_num:
+            digits = m_ctx_num.group(1).replace(",", "")
+            if digits.isdigit():
+                return int(digits)
     return None
 
 
-def _extract_coach_slot_updates(rep_message: str, current_slots: dict[str, Any]) -> dict[str, str | int | bool | None]:
+def _extract_coach_slot_updates(
+    rep_message: str,
+    current_slots: dict[str, Any],
+    last_asked_slot: str | None = None,
+) -> dict[str, str | int | bool | None]:
     msg = (rep_message or "").strip()
     if not msg:
         return {}
     low = msg.lower()
     updates: dict[str, str | int | bool | None] = {}
 
-    # 1. Decision maker
-    if re.search(
-        r"\b(not\s+(?:the\s+)?decision\s*maker|need(?:s)?\s+to\s+ask\s+(?:boss|owner|director|md|partner)|no\s+decision\s*maker|only\s+evaluating|doesn'?t\s+sign\s+off)\b",
-        low,
-    ):
+    # 1. Role & Decision maker
+    neg_dm = bool(
+        re.search(
+            r"\b(?:not\s+(?:the\s+)?(?:decision[ -]?maker|owner|founder|director|ceo|md)"
+            r"|(?:he|she)\s+isn'?t\s+(?:the\s+)?(?:decision[ -]?maker|owner|director|ceo)"
+            r"|need(?:s)?\s+to\s+(?:ask|check\s+with)\s+(?:his\s+|her\s+|their\s+|the\s+)?(?:boss|owner|director|md|partner|ceo|management|head)"
+            r"|no\s+decision[ -]?maker|only\s+evaluating|doesn'?t\s+(?:sign\s+off|decide|make\s+the\s+decision))\b",
+            low,
+        )
+    )
+
+    if not neg_dm:
+        role_m = re.search(
+            r"\b(?:(?:he|she|they)(?:'s|'re|\s+is|\s+are)\s+(?:also\s+)?(?:the\s+|a\s+|an\s+)?"
+            r"|(?:his|her|their)\s+(?:role|title|designation|position)\s+is\s+(?:the\s+|a\s+|an\s+)?)"
+            r"(managing\s+director|chief\s+executive\s+officer|chief\s+technology\s+officer|managing\s+partner|"
+            r"co-?founder|founder|owner|director|ceo|cto|cfo|coo|md|partner|proprietor|vp)\b",
+            low,
+        )
+        if role_m:
+            norm_r = re.sub(r"\s+", " ", role_m.group(1).strip().lower())
+            if norm_r in _ROLE_MAP:
+                updates["role"] = _ROLE_MAP[norm_r]
+
+    if neg_dm:
         updates["decision_maker"] = False
     elif re.search(
-        r"\b(owner|founder|partner|director|proprietor|md|ceo|decision\s*maker|boss)\b.*\b(sign(?:s)?\s*off|approv\w*|decid\w*|confirm\w*|yes|on\s*board|join\w*|involved|himself|herself)\b"
-        r"|\b(sign(?:s)?\s*off|approv\w*|authority)\b.*\b(owner|founder|partner|director|proprietor|md|ceo|decision\s*maker)\b"
-        r"|\b(yes[, ]+(?:he|she|they|the\s+owner|owner|founder|director|partner)\s+(?:is|signs|approves|decides|will))\b"
-        r"|\bdecision\s*maker\s*(?:is|:)?\s*(?:yes|confirmed|true|owner|founder|director|partner)\b",
+        r"\b(?:he|she|they)(?:'s|'re|\s+is|\s+are)\s+(?:also\s+)?(?:the\s+|a\s+|an\s+)?(?:sole\s+|final\s+|main\s+)?"
+        r"(?:decision[ -]?maker|owner|co-?founder|founder|director|ceo|cto|md|managing\s+director|managing\s+partner|partner|boss|proprietor)\b"
+        r"|\b(?:he|she|they)\s+(?:also\s+|will\s+)?(?:takes?|makes?|take|make)\s+the\s+(?:final\s+)?decisions?\b"
+        r"|\bdecision[ -]?maker\s*(?:is|:)\s*(?!not\b|no\b|none\b|unknown\b|tbd\b)[a-z]{2,}\b"
+        r"|\b(owner|founder|partner|director|proprietor|md|ceo|cto|decision[ -]?maker|boss)\b.*\b(sign(?:s)?\s*off|approv\w*|decid\w*|confirm\w*|yes|on\s*board|join\w*|involved|himself|herself)\b"
+        r"|\b(sign(?:s)?\s*off|approv\w*|authority)\b.*\b(owner|founder|partner|director|proprietor|md|ceo|cto|decision[ -]?maker)\b"
+        r"|\b(yes[, ]+(?:he|she|they|the\s+owner|owner|founder|director|partner|ceo)\s+(?:is|signs|approves|decides|will))\b"
+        r"|\bdecision[ -]?maker\s*(?:is|:)?\s*(?:yes|confirmed|true|owner|founder|director|partner|ceo)\b",
         low,
     ):
         updates["decision_maker"] = True
+    elif last_asked_slot == "decision_maker":
+        clean_ans = re.sub(r"^[,\s]+|[.!?,;\s]+$", "", low)
+        if re.search(
+            r"^(?:no|nope)\b|\b(?:not\s+(?:him|her|them|really|sure|yet)|need(?:s)?\s+to\s+(?:check|ask|confirm)\s+with|someone\s+else)\b",
+            clean_ans,
+        ):
+            updates["decision_maker"] = False
+        elif (
+            re.search(
+                r"^(?:yes|yeah|yep|yup|correct|confirmed|definitely|absolutely)\b"
+                r"|\b(?:yes\s+(?:he|she|they)\s+(?:is|are)|(?:he|she)'s\s+the\s+one|(?:he|she|they)\s+will\s+(?:decide|approve|sign\s*off)"
+                r"|(?:he|she)\s+(?:himself|herself)|only\s+(?:him|her|them)|(?:him|her)\s+only)\b",
+                clean_ans,
+            )
+            or clean_ans in ("he is", "she is", "they are", "himself", "herself")
+            or bool(re.match(r"^(?:it(?:'s|\s+is)\s+)?[a-z]+(?:\s+(?:ji|[a-z]+))?\s+only$", clean_ans))
+            or bool(re.match(r"^only\s+[a-z]+(?:\s+ji)?$", clean_ans))
+        ):
+            updates["decision_maker"] = True
 
-    # 2. Budget / amount
-    amt = _parse_coach_budget(msg)
-    if amt is not None and amt > 0:
-        updates["amount"] = amt
-        updates["budget"] = str(amt)
+    # 1b. Employees / team size
+    emp_m = (
+        re.search(r"\b(\d{1,5})\s+(?:employees?|staff|people|team\s+members?|users?|seats?)\b", low)
+        or re.search(r"\bteam\s+(?:of|size(?:\s+is|\s+of|:)?)\s*(\d{1,5})\b", low)
+        or re.search(r"\b(\d{1,5})\s*-\s*(?:strong|person|people|member|seat)\s+team\b", low)
+    )
+    if emp_m:
+        emp_n = int(emp_m.group(1))
+        if 1 <= emp_n <= 99999:
+            updates["employees"] = emp_n
 
-    # 3. Timeline
+    # 2. Budget / amount (distinguish per-employee / monthly rate from total amount)
+    rate_m = _RATE_PHRASE_RE.search(msg)
+    if not rate_m and _RATE_BUDGET_RE.search(msg):
+        m_monthly_prefix = re.search(
+            r"(\bmonthly\s+(?:budget|spend|cost|amount)?\s*(?:of\s+|is\s+)?(?:₹|rs\.?|inr)?\s*\d[\d,]*)",
+            msg,
+            re.IGNORECASE,
+        )
+        rate_m = m_monthly_prefix
+    if rate_m:
+        updates["budget"] = rate_m.group(1).strip(" .,;")
+    else:
+        amt = _parse_coach_budget(msg, last_asked_slot=last_asked_slot)
+        if amt is not None and amt > 0:
+            updates["amount"] = amt
+            existing_budget = str(current_slots.get("budget") or "")
+            if not (existing_budget and _RATE_BUDGET_RE.search(existing_budget)):
+                updates["budget"] = str(amt)
+
+    # 3. Timeline (avoid overwriting an existing go-live timeline with a call-scheduling day like "call this Friday")
+    is_call_scheduling_only = bool(
+        re.search(r"\b(?:get\s+on\s+a\s+call|schedule\s+a\s+call|book\s+a\s+call|call\s+this|meet\s+this|speaking\s+this)\b", low)
+        and not re.search(r"\b(?:live|rollout|launch|timeline|deploy|onboard\w*)\b", low)
+    )
     tl_patterns = [
         r"\b(live\s+by\s+[a-z0-9 ,/-]{3,35})",
         r"\b(go\s+live\s+(?:by|in)\s+[a-z0-9 ,/-]{3,35})",
@@ -528,48 +710,90 @@ def _extract_coach_slot_updates(rep_message: str, current_slots: dict[str, Any])
         r"\b(by\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+\d{1,2})?)\b",
         r"\b(immediately|asap|this\s+friday|tomorrow)\b",
     ]
-    for pat in tl_patterns:
-        tm = re.search(pat, low, re.IGNORECASE)
-        if tm:
-            val = re.sub(r"^(?:live\s+by|go\s+live\s+(?:by|in))\s+", "", tm.group(1).strip(" .,;"))
-            updates["timeline"] = val
-            break
+    if not (is_call_scheduling_only and current_slots.get("timeline")):
+        for pat in tl_patterns:
+            if is_call_scheduling_only and "this\\s+friday" in pat:
+                continue
+            tm = re.search(pat, low, re.IGNORECASE)
+            if tm:
+                val = re.sub(r"^(?:live\s+by|go\s+live\s+(?:by|in))\s+", "", tm.group(1).strip(" .,;"))
+                updates["timeline"] = val
+                break
 
     # 4. Competitor
     if re.search(r"\b(no\s+competitor|not\s+evaluating\s+anyone|only\s+looking\s+at\s+(?:us|mera\.work|mera)|none\s+other)\b", low):
         updates["competitor"] = "none"
     else:
         comp_m = re.search(
-            r"\b(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Tally|Vyapar|Odoo)\b",
+            r"\b(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Tally|Vyapar|Odoo|Hubstaff|Time\s*Doctor|DeskTime|ActivTrak)\b",
             msg,
             re.IGNORECASE,
         )
         if comp_m:
             updates["competitor"] = comp_m.group(1).strip()
+        elif last_asked_slot == "competitor" and re.match(r"^(?:no|none|nope|nobody|no\s+one|nothing)[.!?]*$", low):
+            updates["competitor"] = "none"
 
-    # 5. Pain point
+    # 5. Pain point (explicit pain keywords + monitoring/tracking/covert vocabulary)
     pain_m = re.search(
         r"\b(?:pain|problem|challenge|issue|struggl\w*|bottleneck|frustrat\w*|losing|tracks?\s+on|manual\w*|stuck\s+with)\b([^.!?]{0,120})",
         msg,
         re.IGNORECASE,
     )
+    is_covert_refinement = bool(
+        re.search(
+            r"\b(?:hide|covert|discreet|secret|stealth)\b|\bdon.?t\s+want\s+(?:them\s+to\s+know|to\s+tell\s+them)\b",
+            low,
+        )
+    )
+    has_monitoring_pain = bool(
+        re.search(
+            r"\bmonitor(?:ing|ed|s)?\s+(?:(?:the|his|her|their|our|remote|field|office)\s+)?(?:employees?|staff|team|work|workers?|productivity|attendance)\b"
+            r"|\btrack(?:ing|ed|s)?\s+(?:(?:the|his|her|their|our|remote|field|office)\s+)?(?:attendance|productivity|work|employees?|staff|field\s+staff)\b"
+            r"|\bwant(?:s|ed|ing)?\s+to\s+(?:basically\s+)?(?:monitor|track|see)\b"
+            r"|\b(?:attendance|timesheets?|productivity|screen(?:\s+monitoring|\s+tracking|\s+activity)?|idle\s+time)\b"
+            r"|\b(?:whatsapp|excel|spreadsheet|paper|missed\s+follow|no\s+visibility|rep\s+updates|erp\s+reporting|slow\s+quoting|manual\s+entry)\b",
+            low,
+        )
+        or is_covert_refinement
+    )
     if pain_m:
         snippet = pain_m.group(0).strip(" .,;")
         if len(snippet) >= 6:
             updates["pain"] = snippet[:140]
-    elif re.search(r"\b(whatsapp|excel|spreadsheet|paper|missed\s+follow|no\s+visibility|rep\s+updates|erp\s+reporting|slow\s+quoting|manual\s+entry)\b", low):
-        updates["pain"] = msg[:140]
+    elif has_monitoring_pain:
+        own_words = msg.strip()[:140]
+        existing_pain = str(current_slots.get("pain") or "").strip()
+        if is_covert_refinement and existing_pain:
+            if own_words.lower() in existing_pain.lower():
+                updates["pain"] = existing_pain[:140]
+            else:
+                updates["pain"] = f"{existing_pain.rstrip('. ')}; {own_words}"[:140]
+        else:
+            updates["pain"] = own_words
 
     # 6. Next step
     ns_m = re.search(
-        r"\b(?:next\s+step|will\s+send|going\s+to\s+send|schedule|book|demo|pilot|trial|sign[-\s]?off|proposal|quotation|follow[-\s]?up\s+call|onboarding)\b([^.!?]{0,90})",
+        r"\b(?:next\s+step|will\s+send|going\s+to\s+send|get(?:ting)?\s+on\s+a\s+call|going\s+to\s+(?:get\s+on\s+a\s+call|call|meet|discuss|share)"
+        r"|we(?:'ll|\s+will)\s+(?:call|meet|connect|discuss|send|share|review)|schedule|book|demo|pilot|trial|sign[-\s]?off|proposal|quotation|follow[-\s]?up\s+call|onboarding)"
+        r"\b((?:(?![.!?](?:\s|$)).){0,100})",
         msg,
         re.IGNORECASE,
     )
     if ns_m:
         ns_val = ns_m.group(0).strip(" .,;")
         if len(ns_val) >= 4:
-            updates["next_step"] = ns_val[:120]
+            existing_ns = str(current_slots.get("next_step") or "").strip()
+            if existing_ns and ns_val.lower() in existing_ns.lower():
+                updates["next_step"] = existing_ns[:120]
+            elif (
+                existing_ns
+                and existing_ns != "Follow up after initial conversation"
+                and re.match(r"^(?:and|also|plus|we'll|we\s+will)\b", low)
+            ):
+                updates["next_step"] = f"{existing_ns.rstrip('. ')}; {ns_val}"[:120]
+            else:
+                updates["next_step"] = ns_val[:120]
 
     # 7. Stage (only if explicitly stated)
     if re.search(r"\b(closed\s+won|signed\s+the\s+contract|paid\s+the\s+invoice)\b", low):
@@ -581,35 +805,44 @@ def _extract_coach_slot_updates(rep_message: str, current_slots: dict[str, Any])
     elif re.search(r"\b(qualified|demo\s+completed)\b", low):
         updates["stage"] = "qualified"
 
-    # 8. Industry (useful for blank sessions)
-    if not current_slots.get("industry"):
-        ind_aliases = {
-            "trading": "trading",
-            "trader": "trading",
-            "wholesale": "trading",
-            "distributor": "trading",
-            "manufacturing": "manufacturing",
-            "factory": "manufacturing",
-            "manufacturer": "manufacturing",
-            "retail": "retail",
-            "store": "retail",
-            "interior": "interior_design",
-            "logistics": "logistics",
-            "freight": "logistics",
-            "cold chain": "logistics",
-            "it services": "it_services",
-            "software": "it_services",
-            "food": "food_processing",
-            "spice": "food_processing",
-            "healthcare": "healthcare",
-            "pharma": "healthcare",
-            "hospital": "healthcare",
-            "clinic": "healthcare",
-        }
-        for kw, ind in ind_aliases.items():
-            if kw in low:
-                updates["industry"] = ind
-                break
+    # 8. Industry (deterministic phrase map + fallback keywords)
+    ind_phrase_m = (
+        re.search(
+            r"\b(?:we|they|he|she|company|firm|client)(?:'re|\s+are|\s+is)?\s+(?:working\s+|operating\s+|based\s+)?in\s+(?:the\s+)?"
+            r"(IT\s+services|IT|software|saas|tech|technology|retail|manufacturing|healthcare|logistics|education|finance|fintech|real\s+estate|textiles?|pharma(?:ceuticals?)?|trading|wholesale|interior\s+design|food\s+processing)"
+            r"(?:\s+(?:sector|industry|space|domain|business|field))?\b",
+            msg,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"\b(IT|software|saas|retail|manufacturing|healthcare|logistics|education|finance|real\s+estate|textiles?|pharma|trading)"
+            r"\s+(?:company|firm|services|business|startup|enterprise|agency|industry|sector)\b",
+            msg,
+            re.IGNORECASE,
+        )
+    )
+    if not ind_phrase_m and last_asked_slot == "industry":
+        ind_phrase_m = re.search(
+            r"^(?:in\s+)?(IT|software|retail|manufacturing|healthcare|logistics|education|finance|real\s+estate|textiles?|pharma|trading)[.!?]*$",
+            msg.strip(),
+            re.IGNORECASE,
+        )
+    if ind_phrase_m:
+        raw_ind = re.sub(r"\s+", " ", ind_phrase_m.group(1).strip().lower())
+        mapped = _INDUSTRY_LABEL_MAP.get(raw_ind)
+        if mapped:
+            updates["industry"] = mapped
+    elif not current_slots.get("industry"):
+        kw_m = re.search(
+            r"\b(trading|trader|wholesale|distributor|manufacturing|factory|manufacturer|retail|"
+            r"interior\s+design|interior|logistics|freight|cold\s+chain|it\s+services|software|"
+            r"food\s+processing|food|spice|healthcare|pharma|hospital|clinic)\b",
+            low,
+        )
+        if kw_m:
+            raw_kw = re.sub(r"\s+", " ", kw_m.group(1).strip().lower())
+            if raw_kw in _INDUSTRY_LABEL_MAP:
+                updates["industry"] = _INDUSTRY_LABEL_MAP[raw_kw]
 
     return updates
 
@@ -652,11 +885,101 @@ def crisp_reply(text: str | None, max_chars: int = 220) -> str:
     return clamp_text(shortened, max_chars)
 
 
+def _build_local_human_ack(
+    rep_message: str,
+    slot_updates: dict[str, Any],
+    cust_display: str,
+    comp_display: str,
+    is_blank: bool,
+    prev_replies: list[str],
+) -> str:
+    """Build a natural, varied, non-'Noted' reaction to the rep's latest turn."""
+    last_prev = (prev_replies[-1] if prev_replies else "").strip().lower()
+    low_msg = rep_message.lower()
+
+    fact_bits: list[str] = []
+    if slot_updates.get("role"):
+        if not is_blank:
+            fact_bits.append(f"{cust_display} is the {slot_updates['role']} at {comp_display}")
+        else:
+            fact_bits.append(f"speaking with the {slot_updates['role']}")
+    elif slot_updates.get("decision_maker") is True:
+        fact_bits.append("that's the decision-maker sorted")
+    elif slot_updates.get("decision_maker") is False:
+        fact_bits.append("we'll need the final approver looped in")
+
+    if slot_updates.get("employees") and slot_updates.get("timeline"):
+        fact_bits.append(f"{slot_updates['employees']} staff going live {slot_updates['timeline']}")
+    else:
+        if slot_updates.get("employees"):
+            fact_bits.append(f"{slot_updates['employees']} employees in scope")
+        if slot_updates.get("timeline"):
+            fact_bits.append(f"aiming for {slot_updates['timeline']}")
+
+    if slot_updates.get("amount"):
+        fact_bits.append(f"around INR {int(slot_updates['amount']):,} total")
+    elif slot_updates.get("budget"):
+        fact_bits.append(f"budget at {slot_updates['budget']}")
+
+    if slot_updates.get("industry"):
+        fact_bits.append(f"{slot_updates['industry']} team")
+    if slot_updates.get("competitor"):
+        comp_val = str(slot_updates["competitor"])
+        if comp_val.lower() == "none":
+            fact_bits.append("no rival tool in the mix")
+        else:
+            fact_bits.append(f"evaluating {comp_val}")
+    if slot_updates.get("pain"):
+        if any(k in low_msg for k in ("covert", "discreet", "secret", "hide", "don't want", "dont want")):
+            fact_bits.append("discreet monitoring is a clear requirement")
+        elif "productivity" in low_msg:
+            fact_bits.append("workforce productivity is the main driver")
+        else:
+            fact_bits.append("employee monitoring is the core need")
+    if slot_updates.get("next_step"):
+        fact_bits.append("follow-up plan locked in")
+
+    if fact_bits:
+        summary = ", ".join(fact_bits[:2])
+        templates = (
+            f"Right — {summary}.",
+            f"Good, {summary}.",
+            f"Makes sense — {summary}.",
+            f"Solid context: {summary}.",
+            f"Clear enough, {summary}.",
+            f"So {summary} — that helps.",
+        )
+    elif is_blank:
+        templates = (
+            "Good start — let's pin down the account.",
+            "Right, let's pull up their company details.",
+            "Sounds like a promising conversation.",
+            "Makes sense — let's map out this prospect.",
+            "Clear, let's anchor the company context first.",
+        )
+    else:
+        templates = (
+            f"Helpful context on {comp_display}.",
+            f"Makes sense for {comp_display}.",
+            f"Right, keeping that in mind for {cust_display}.",
+            f"Good context before your call with {cust_display}.",
+            f"Clear enough on {comp_display}'s situation.",
+            f"Understood on {comp_display}'s side.",
+        )
+
+    idx = _stable_index(rep_message, len(templates))
+    chosen = templates[idx]
+    if last_prev and last_prev.startswith(chosen.lower()[:12]):
+        chosen = templates[(idx + 1) % len(templates)]
+    return chosen
+
+
 def _local_extract_coach(prompt: str) -> dict[str, Any]:
     all_labels = (
         "CUSTOMER", "COMPANY", "TITLE", "CITY", "INDUSTRY", "STAGE", "AMOUNT",
         "CONVERSION_PCT", "CONVERSION_TIER", "BEST_TIME_WINDOW", "CURRENT_SLOTS_JSON",
-        "PROOF_JSON", "CRM_NOTES", "ENRICHMENT", "RECENT_CHAT", "REP_MESSAGE",
+        "PROOF_JSON", "CRM_NOTES", "ENRICHMENT", "RECENT_CHAT", "PREVIOUS_COACH_REPLIES",
+        "ASKED_QUESTIONS", "NEXT_SLOT", "LAST_ASKED_SLOT", "REP_MESSAGE",
         "REP_IS_CONTINUING", "ALL_SLOTS_FILLED", "SUGGESTED_NEXT_QUESTION",
     )
     label_guard = "|".join(all_labels)
@@ -683,6 +1006,8 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     rep_message = _grab("REP_MESSAGE", "")
     rep_is_continuing = _grab("REP_IS_CONTINUING", "false").lower() == "true"
     suggested_q = _grab("SUGGESTED_NEXT_QUESTION", "")
+    last_asked_raw = _grab("LAST_ASKED_SLOT", "")
+    last_asked_slot = None if last_asked_raw in ("", "null", "None") else last_asked_raw
 
     current_slots: dict[str, Any] = {}
     slots_raw = _grab("CURRENT_SLOTS_JSON", "{}")
@@ -698,15 +1023,26 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     except Exception:
         proof_list = []
 
-    slot_updates = _extract_coach_slot_updates(rep_message, current_slots)
+    prev_replies: list[str] = []
+    prev_raw = _grab("PREVIOUS_COACH_REPLIES", "[]")
+    try:
+        parsed_prev = json.loads(prev_raw)
+        if isinstance(parsed_prev, list):
+            prev_replies = [str(x) for x in parsed_prev if x]
+    except Exception:
+        prev_replies = []
+
+    slot_updates = _extract_coach_slot_updates(
+        rep_message,
+        current_slots,
+        last_asked_slot=last_asked_slot,
+    )
     merged = {**current_slots, **slot_updates}
 
     first_proof = proof_list[0] if proof_list else None
     is_blank = not customer or customer.lower() in ("unknown", "none", "new prospect")
-    comp_display = company or "this account"
-    cust_display = customer or "the prospect"
-    ind_display = (merged.get("industry") or industry or "B2B").replace("_", " ")
-    amt_val = merged.get("amount") or amount_raw
+    comp_display = company if (company and company.lower() != "unknown") else "this account"
+    cust_display = customer if not is_blank else "the prospect"
     comp_competitor = merged.get("competitor")
     has_comp = bool(comp_competitor and str(comp_competitor).lower() not in ("none", "null", "n/a"))
 
@@ -714,27 +1050,23 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
         next_q: str | None = suggested_q or "Which customer or company are you preparing to call?"
         reply = f"Ready to prep your call. {next_q}"
     elif rep_message:
-        ack_bits: list[str] = []
-        if slot_updates.get("decision_maker") is True:
-            ack_bits.append("decision-maker confirmed")
-        if slot_updates.get("amount"):
-            ack_bits.append(f"budget INR {int(slot_updates['amount']):,}")
-        if slot_updates.get("timeline"):
-            ack_bits.append(f"timeline {slot_updates['timeline']}")
-        if slot_updates.get("competitor"):
-            ack_bits.append(f"competitor {slot_updates['competitor']}")
-        if slot_updates.get("pain"):
-            ack_bits.append("pain captured")
-        if slot_updates.get("next_step"):
-            ack_bits.append("next step logged")
-
-        ack_text = (
-            "Got it — " + ", ".join(ack_bits[:2]) + "."
-            if ack_bits
-            else f"Noted for {comp_display}."
+        ack_text = _build_local_human_ack(
+            rep_message=rep_message,
+            slot_updates=slot_updates,
+            cust_display=cust_display,
+            comp_display=comp_display,
+            is_blank=is_blank,
+            prev_replies=prev_replies,
         )
         if rep_is_continuing:
-            reply = "Got it — noted."
+            short_acks = (
+                "Right, go on.",
+                "Understood.",
+                "Makes sense — continue.",
+                "Got you.",
+                "Listening — keep going.",
+            )
+            reply = short_acks[_stable_index(rep_message, len(short_acks))]
             next_q = None
         elif suggested_q:
             reply = f"{ack_text} {suggested_q}"

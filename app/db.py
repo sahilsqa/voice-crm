@@ -127,6 +127,9 @@ CREATE TABLE IF NOT EXISTS coach_sessions (
     slots TEXT,
     last_probability REAL,
     scheduled TEXT,
+    asked_slots TEXT,
+    last_asked_slot TEXT,
+    synced_state TEXT,
     created_at TEXT,
     updated_at TEXT
 );
@@ -169,9 +172,18 @@ def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, name: str, ddl: str) -> None:
+    cols = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if name not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+
 def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        _ensure_column(conn, "coach_sessions", "asked_slots", "TEXT")
+        _ensure_column(conn, "coach_sessions", "last_asked_slot", "TEXT")
+        _ensure_column(conn, "coach_sessions", "synced_state", "TEXT")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

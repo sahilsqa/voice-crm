@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from difflib import SequenceMatcher
+import hashlib
 import json
 import re
 import uuid
@@ -33,6 +35,8 @@ SLOT_KEYS: tuple[str, ...] = (
     "industry",
     "amount",
     "stage",
+    "role",
+    "employees",
 )
 
 _CONTINUING_TRAILING_FILLERS = frozenset(
@@ -94,11 +98,47 @@ def _is_continuing(message: str) -> bool:
     return False
 
 
-def _build_continuing_ack(slot_updates: dict[str, Any]) -> str:
-    """Short deterministic ack (<= 6 words, <= 40 chars) while rep is mid-briefing."""
-    if slot_updates:
-        return "Got it — noted, keep going."
-    return "Got it — noted."
+_CONTINUING_ACKS: tuple[str, ...] = (
+    "Okay.",
+    "Right, go on.",
+    "Understood.",
+    "Makes sense — continue.",
+    "Got you.",
+    "Listening — keep going.",
+)
+
+
+def _stable_hash_idx(seed_text: str, modulo: int) -> int:
+    if modulo <= 1:
+        return 0
+    digest = hashlib.md5((seed_text or "").encode("utf-8")).hexdigest()[:8]
+    return int(digest, 16) % modulo
+
+
+def _norm_ws_lower(text: str | None) -> str:
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def _normalize_question(text: str | None) -> str:
+    if not text:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def _build_continuing_ack(
+    slot_updates: dict[str, Any],
+    message: str = "",
+    prev_reply: str = "",
+) -> str:
+    """Short deterministic ack (<= 6 words, <= 40 chars, no 'noted') while rep is mid-briefing."""
+    seed = f"{message}|{sorted((slot_updates or {}).items())}"
+    idx = _stable_hash_idx(seed, len(_CONTINUING_ACKS))
+    chosen = _CONTINUING_ACKS[idx]
+    if prev_reply and _norm_ws_lower(chosen) == _norm_ws_lower(prev_reply):
+        chosen = _CONTINUING_ACKS[(idx + 1) % len(_CONTINUING_ACKS)]
+    return chosen
 
 
 def _compute_conversation_state(
@@ -107,11 +147,12 @@ def _compute_conversation_state(
     deal: dict[str, Any] | None,
     *,
     continuing: bool,
+    asked_slots: dict[str, int] | None = None,
 ) -> str:
     """Compute conversation_state for frontend turn-taking."""
     if continuing:
         return "listening_for_rep"
-    missing_slot, _ = _pick_next_question(slots, customer, deal)
+    missing_slot, _ = _pick_next_question(slots, customer, deal, asked_slots=asked_slots)
     if missing_slot is None:
         return "brief_complete"
     return "ready_for_question"
@@ -157,6 +198,7 @@ def _init_slots(customer: dict[str, Any] | None, deal: dict[str, Any] | None) ->
     next_step = deal.get("next_step") if (deal and deal.get("next_step")) else None
     stage = deal.get("stage") if (deal and deal.get("stage")) else ("new" if customer else None)
     industry = customer.get("industry") if customer else None
+    employees = int(customer["employees"]) if (customer and customer.get("employees")) else None
 
     return {
         "decision_maker": dm,
@@ -168,6 +210,8 @@ def _init_slots(customer: dict[str, Any] | None, deal: dict[str, Any] | None) ->
         "industry": industry,
         "amount": amount,
         "stage": stage,
+        "role": None,
+        "employees": employees,
     }
 
 
@@ -181,6 +225,16 @@ def _normalize_slot_updates(
 
     if not updates:
         return merged
+
+    raw_budget_upd = str(updates.get("budget") or "").strip()
+    budget_is_rate = bool(raw_budget_upd and llm._RATE_BUDGET_RE.search(raw_budget_upd))
+    rate_number: int | None = None
+    if budget_is_rate:
+        m_rn = re.search(r"(\d[\d,]*)", raw_budget_upd)
+        if m_rn:
+            digits_rn = m_rn.group(1).replace(",", "")
+            if digits_rn.isdigit():
+                rate_number = int(digits_rn)
 
     for key, val in updates.items():
         if key not in SLOT_KEYS or val is None:
@@ -199,18 +253,30 @@ def _normalize_slot_updates(
         elif key == "amount":
             try:
                 amt = int(str(val).replace(",", "").strip())
+                if budget_is_rate and rate_number is not None and amt == rate_number:
+                    continue
                 if amt > 0:
                     merged["amount"] = amt
-                    merged["budget"] = str(amt)
+                    existing_b = str(merged.get("budget") or "")
+                    if not (existing_b and llm._RATE_BUDGET_RE.search(existing_b)):
+                        merged["budget"] = str(amt)
             except (ValueError, TypeError):
                 pass
         elif key == "budget":
             s_val = str(val).strip()
             if s_val:
                 merged["budget"] = s_val
-                digits = "".join(ch for ch in s_val if ch.isdigit())
-                if digits.isdigit() and int(digits) > 0:
-                    merged["amount"] = int(digits)
+                if not llm._RATE_BUDGET_RE.search(s_val):
+                    digits = "".join(ch for ch in s_val if ch.isdigit())
+                    if digits.isdigit() and int(digits) > 0:
+                        merged["amount"] = int(digits)
+        elif key == "employees":
+            try:
+                emp = int(str(val).replace(",", "").strip())
+                if emp > 0:
+                    merged["employees"] = emp
+            except (ValueError, TypeError):
+                pass
         elif key == "stage":
             st = str(val).strip().lower()
             if st in STAGES:
@@ -292,13 +358,41 @@ def best_time(
     return windows[:3]
 
 
+def _normalize_db_industry(industry: str | None) -> str | None:
+    """Normalise slot industry labels to lowercase CRM industry values matching seed conventions."""
+    if not industry:
+        return None
+    low = re.sub(r"[\s\-]+", "_", industry.strip().lower())
+    mapping = {
+        "it": "it_services",
+        "it_services": "it_services",
+        "software": "it_services",
+        "saas": "it_services",
+        "tech": "it_services",
+        "technology": "it_services",
+        "manufacturing": "manufacturing",
+        "retail": "retail",
+        "healthcare": "healthcare",
+        "pharma": "pharma",
+        "logistics": "logistics",
+        "trading": "trading",
+        "interior_design": "interior_design",
+        "food_processing": "food_processing",
+        "education": "education",
+        "finance": "finance",
+        "real_estate": "real_estate",
+        "textiles": "textiles",
+    }
+    return mapping.get(low, low)
+
+
 def get_proof_points(
     industry: str | None,
     exclude_customer_id: int | None = None,
     limit: int = 3,
 ) -> list[dict[str, Any]]:
     """Find 1-3 peer customers using Mera.work (preferring same industry, won/advanced stages)."""
-    norm_ind = (industry or "").strip().lower().replace(" ", "_")
+    norm_ind = _normalize_db_industry(industry) or ""
 
     with get_conn() as conn:
         rows = rows_to_dicts(
@@ -432,54 +526,94 @@ def _pick_next_question(
     slots: dict[str, Any],
     customer: dict[str, Any] | None,
     deal: dict[str, Any] | None,
+    asked_slots: dict[str, int] | None = None,
 ) -> tuple[str | None, str | None]:
-    """Return (missing_slot_key, question_text) in strict priority order."""
-    if not customer:
-        return (
-            "customer",
-            "Which customer or company are you preparing to call?",
-        )
+    """Return (missing_slot_key, question_text) in strict priority order, skipping >=2-ask slots."""
+    asked = asked_slots or {}
 
-    cust_name = customer.get("name") or "the contact"
-    company = customer.get("company") or "the account"
+    def _ask_count(key: str) -> int:
+        try:
+            return int(asked.get(key, 0) or 0)
+        except (ValueError, TypeError):
+            return 0
+
+    if not customer and _ask_count("customer") < 2:
+        q = (
+            "Which customer or company are you preparing to call?"
+            if _ask_count("customer") == 0
+            else "Which company is this contact with?"
+        )
+        return ("customer", q)
+
+    cust_name = (customer or {}).get("name") or "the contact"
+    company = (customer or {}).get("company") or "the account"
     amount = slots.get("amount") or (deal.get("amount") if deal else None)
     amt_str = f"INR {int(amount):,}" if amount else "this rollout"
 
-    if slots.get("decision_maker") is None:
-        return (
-            "decision_maker",
-            f"Has {cust_name} confirmed who signs off on {amt_str} at {company}?",
+    if slots.get("decision_maker") is None and _ask_count("decision_maker") < 2:
+        q = (
+            f"Has {cust_name} confirmed who signs off on {amt_str} at {company}?"
+            if _ask_count("decision_maker") == 0
+            else f"Who makes the final purchase decision at {company}?"
         )
+        return ("decision_maker", q)
 
-    if not slots.get("budget") and not slots.get("amount"):
-        return (
-            "budget",
-            f"What annual INR budget has {company} set aside for Mera.work?",
+    if not slots.get("budget") and not slots.get("amount") and _ask_count("budget") < 2:
+        q = (
+            f"What annual INR budget has {company} set aside for Mera.work?"
+            if _ask_count("budget") == 0
+            else f"Did {cust_name} share a ballpark budget range for {company}?"
         )
+        return ("budget", q)
 
-    if not slots.get("timeline"):
-        return (
-            "timeline",
-            f"When does {cust_name} need Mera.work live at {company}?",
+    if slots.get("budget") and not slots.get("amount") and _ask_count("amount") < 2:
+        q = (
+            f"What's the total monthly amount {company} is expecting to spend?"
+            if _ask_count("amount") == 0
+            else f"Roughly what total deal value does that work out to for {company}?"
         )
+        return ("amount", q)
 
-    if not slots.get("competitor"):
-        return (
-            "competitor",
-            f"Is {company} evaluating any competitor alongside Mera.work?",
+    has_known_employees = bool(slots.get("employees") or (customer and customer.get("employees")))
+    if not has_known_employees and _ask_count("employees") < 2:
+        q = (
+            f"How many employees at {company} will be covered on Mera.work?"
+            if _ask_count("employees") == 0
+            else f"What team size is {cust_name} planning to roll out?"
         )
+        return ("employees", q)
 
-    if not slots.get("pain"):
-        return (
-            "pain",
-            f"What is the biggest team tracking bottleneck {company} wants to fix first?",
+    if not slots.get("timeline") and _ask_count("timeline") < 2:
+        q = (
+            f"When does {cust_name} need Mera.work live at {company}?"
+            if _ask_count("timeline") == 0
+            else f"What go-live timeline is {company} aiming for?"
         )
+        return ("timeline", q)
 
-    if not slots.get("next_step"):
-        return (
-            "next_step",
-            f"What concrete next step will move {company} forward after your call?",
+    if not slots.get("competitor") and _ask_count("competitor") < 2:
+        q = (
+            f"Is {company} evaluating any competitor alongside Mera.work?"
+            if _ask_count("competitor") == 0
+            else f"Are any other tracking tools in the running at {company}?"
         )
+        return ("competitor", q)
+
+    if not slots.get("pain") and _ask_count("pain") < 2:
+        q = (
+            f"What is the biggest team tracking bottleneck {company} wants to fix first?"
+            if _ask_count("pain") == 0
+            else f"What main monitoring need pushed {cust_name} to look at Mera.work?"
+        )
+        return ("pain", q)
+
+    if not slots.get("next_step") and _ask_count("next_step") < 2:
+        q = (
+            f"What concrete next step will move {company} forward after your call?"
+            if _ask_count("next_step") == 0
+            else f"What follow-up call or action did you lock in with {cust_name}?"
+        )
+        return ("next_step", q)
 
     return None, None
 
@@ -503,8 +637,12 @@ def _score_conversion(
     cust_for_score = dict(customer or {})
     if dm_slot is False:
         cust_for_score["seniority"] = "manager"
-    if slots.get("industry") and not cust_for_score.get("industry"):
-        cust_for_score["industry"] = slots["industry"]
+    if slots.get("industry") and (not cust_for_score.get("industry") or cust_for_score.get("source") == "voice_agent"):
+        cust_for_score["industry"] = _normalize_db_industry(str(slots["industry"]))
+    if slots.get("employees"):
+        cust_for_score["employees"] = int(slots["employees"])
+    if slots.get("role"):
+        cust_for_score["title"] = str(slots["role"])
 
     feat_row = predict.build_deal_feature_row(
         deal=base_deal,
@@ -548,12 +686,15 @@ def _build_coach_prompt(
     rep_message: str,
     suggested_next_question: str | None,
     rep_is_continuing: bool = False,
+    next_slot: str | None = None,
+    asked_questions: list[str] | None = None,
+    last_asked_slot: str | None = None,
 ) -> str:
     cust_name = (customer or {}).get("name") or "Unknown"
     company = (customer or {}).get("company") or "Unknown"
     industry = (slots.get("industry") or (customer or {}).get("industry") or "B2B").replace("_", " ")
     city = (customer or {}).get("city") or "India"
-    title = (customer or {}).get("title") or "Contact"
+    title = slots.get("role") or (customer or {}).get("title") or "Contact"
     stage = slots.get("stage") or (deal or {}).get("stage") or "qualified"
     amount = slots.get("amount") or (deal or {}).get("amount") or ""
     prob_pct = f"{int(round(float(conversion.get('probability', 0.5)) * 100))}%"
@@ -564,6 +705,10 @@ def _build_coach_prompt(
     history_lines = "\n".join(
         f"- {m['role']}: {m['content']}" for m in recent_messages[-6:]
     ) or "None yet"
+    prev_coach_replies = [
+        m["content"] for m in recent_messages if m.get("role") == "coach" and m.get("content")
+    ][-2:]
+    asked_q_list = list(asked_questions or [])
     all_slots_filled = suggested_next_question is None
 
     return f"""You are GroundVoice, a conversational B2B sales coach for Indian sales reps selling Mera.work (mera.work), an employee monitoring solution (attendance tracking, screen/activity monitoring, timesheets, and workforce productivity reporting for teams).
@@ -584,20 +729,24 @@ CRM_NOTES: {notes_txt}
 ENRICHMENT: {enr_summary}
 RECENT_CHAT:
 {history_lines}
+PREVIOUS_COACH_REPLIES: {json.dumps(prev_coach_replies)}
+ASKED_QUESTIONS: {json.dumps(asked_q_list)}
+LAST_ASKED_SLOT: {last_asked_slot or "null"}
+NEXT_SLOT: {next_slot or "null"}
 REP_MESSAGE: {rep_message}
 REP_IS_CONTINUING: {"true" if rep_is_continuing else "false"}
 ALL_SLOTS_FILLED: {"true" if all_slots_filled else "false"}
 SUGGESTED_NEXT_QUESTION: {suggested_next_question or ""}
 
 Rules:
-1. Never invent customer facts not in CRM, enrichment, or the rep's messages.
-2. Extract any new deal facts from REP_MESSAGE into `slot_updates` (allowed keys: decision_maker, budget, timeline, competitor, pain, next_step, industry, amount, stage).
-3. `reply`: 1-2 short sentences (<= 30 words total). Do not ask a question when the rep is still describing the call — acknowledge and confirm what you captured, and only ask the next question when REP_MESSAGE looks like a complete answer or when the rep asks something. No filler ("Certainly", "Great question", "I'd be happy to"), no restating deal numbers unless essential, no bullet lists.
-4. When REP_IS_CONTINUING is true: `reply` must be a short acknowledgement only ("Got it — noted." / "Okay, keep going."), `next_question` must be null, and still extract `slot_updates`.
-5. When ALL_SLOTS_FILLED is true and REP_IS_CONTINUING is false: summarise and give the concrete suggestion (best time window, what to say, proof) and only ask "Want me to log this and book the call?" — set `next_question` to null and do NOT invent new discovery questions. Otherwise `next_question` <= 15 words, plain question (never ask about a slot already filled in CURRENT_SLOTS_JSON).
-6. `talking_points`: 2-3 items, each <= 12 words.
-7. `private_notes`: max 2 sentences (<= 35 words).
-8. `opening_line`: <= 18 words.
+1. Sound like a sharp colleague on a call, not a form. Never start with "Noted", "Got it", "Okay", or "Thanks" — and never use the word "noted" at all.
+2. Never invent customer facts not in CRM, enrichment, or the rep's messages.
+3. Extract any new deal facts from REP_MESSAGE into `slot_updates` (allowed keys: decision_maker, budget, timeline, competitor, pain, next_step, industry, amount, stage, role, employees). If REP_MESSAGE states a per-employee or monthly rate, put that phrase in `budget` and leave `amount` null until a total amount is stated.
+4. React to the specific fact the rep just gave (a name, a number, a date, a concern) in your own words — do not copy the rep's sentence back. Vary your openers and sentence shapes between turns and never repeat PREVIOUS_COACH_REPLIES.
+5. Never ask a question that appears in ASKED_QUESTIONS, and never ask about a slot already filled in CURRENT_SLOTS_JSON.
+6. Keep `reply` to 1-2 short sentences (<= 30 words). When REP_IS_CONTINUING is true, give a brief 1-4 word acknowledgement (no "noted"), set `next_question` to null, and still extract `slot_updates`.
+7. When NEXT_SLOT is not null and REP_IS_CONTINUING is false, end `reply` with the next question (using SUGGESTED_NEXT_QUESTION as a starting point, phrased naturally) and set `next_question` (<= 15 words). When NEXT_SLOT is null, do NOT ask any discovery question (`next_question` must be null; if ALL_SLOTS_FILLED is true, summarise the best call window + proof and close with "Want me to log this and book the call?").
+8. `talking_points`: 2-3 items, each <= 12 words. `private_notes`: max 2 sentences (<= 35 words). `opening_line`: <= 18 words.
 9. Never talk about yourself as a product or mention third-party API vendors.
 """
 
@@ -659,9 +808,11 @@ def _build_session_payload(
     engine: str,
     ack_only: bool = False,
     conversation_state: str | None = None,
+    asked_slots: dict[str, int] | None = None,
+    last_asked_slot: str | None = None,
 ) -> dict[str, Any]:
     conv_state = conversation_state or _compute_conversation_state(
-        slots, customer, deal, continuing=ack_only
+        slots, customer, deal, continuing=ack_only, asked_slots=asked_slots
     )
     return {
         "session_id": session_id,
@@ -673,6 +824,8 @@ def _build_session_payload(
         "conversion": conversion,
         "prediction": conversion,
         "next_question": next_question,
+        "asked_slots": dict(asked_slots or {}),
+        "last_asked_slot": last_asked_slot,
         "ack_only": bool(ack_only),
         "conversation_state": conv_state,
         "best_time": best_windows,
@@ -699,9 +852,466 @@ def _try_match_customer_from_message(conn: Any, message: str) -> dict[str, Any] 
     return None
 
 
+_BUSINESS_SUFFIXES = frozenset(
+    {
+        "solutions",
+        "solution",
+        "labs",
+        "lab",
+        "technologies",
+        "technology",
+        "systems",
+        "system",
+        "industries",
+        "industry",
+        "traders",
+        "trader",
+        "trading",
+        "pvt",
+        "ltd",
+        "private",
+        "limited",
+        "inc",
+        "corp",
+        "corporation",
+        "llp",
+        "tech",
+        "enterprises",
+        "enterprise",
+        "services",
+        "logistics",
+        "interiors",
+        "packaging",
+        "hardware",
+        "foods",
+        "pharma",
+        "software",
+        "consulting",
+        "group",
+        "motors",
+        "tools",
+        "meditech",
+        "cloudworks",
+        "electricals",
+        "equipments",
+        "distributors",
+    }
+)
+
+_NON_COMPANY_WORDS = frozenset(
+    {
+        "him",
+        "her",
+        "them",
+        "us",
+        "me",
+        "you",
+        "his",
+        "their",
+        "our",
+        "my",
+        "there",
+        "here",
+        "home",
+        "office",
+        "work",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "next",
+        "this",
+        "last",
+        "morning",
+        "afternoon",
+        "evening",
+        "week",
+        "month",
+        "year",
+        "call",
+        "meeting",
+        "india",
+        "delhi",
+        "mumbai",
+        "bengaluru",
+        "bangalore",
+        "pune",
+        "hyderabad",
+        "chennai",
+        "kolkata",
+        "ahmedabad",
+        "jaipur",
+        "coimbatore",
+        "surat",
+        "indore",
+        "kochi",
+        "noida",
+        "gurgaon",
+        "gurugram",
+        "it",
+        "software",
+        "retail",
+        "manufacturing",
+        "healthcare",
+        "logistics",
+        "education",
+        "finance",
+    }
+)
+
+_PERSON_STOPWORDS = frozenset(
+    {
+        "him",
+        "her",
+        "them",
+        "us",
+        "you",
+        "the",
+        "a",
+        "an",
+        "my",
+        "our",
+        "their",
+        "his",
+        "this",
+        "that",
+        "new",
+        "client",
+        "prospect",
+        "lead",
+        "customer",
+        "account",
+        "team",
+        "someone",
+        "somebody",
+        "owner",
+        "founder",
+        "director",
+        "ceo",
+        "cto",
+        "md",
+        "manager",
+        "partner",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "up",
+        "back",
+        "again",
+    }
+)
+
+_PERSON_SECOND_STOPWORDS = frozenset(
+    {
+        "at",
+        "from",
+        "of",
+        "in",
+        "on",
+        "for",
+        "with",
+        "to",
+        "about",
+        "regarding",
+        "and",
+        "but",
+        "who",
+        "he",
+        "she",
+        "they",
+        "is",
+        "was",
+        "wants",
+        "wanted",
+        "said",
+        "told",
+        "needs",
+        "needed",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "last",
+        "this",
+        "next",
+        "morning",
+        "afternoon",
+        "evening",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    }
+)
+
+_LEGAL_COMPANY_NOISE = frozenset(
+    {"pvt", "ltd", "private", "limited", "llp", "inc", "corp", "corporation", "co", "company", "the", "and"}
+)
+_GENERIC_COMPANY_CATEGORY = frozenset(
+    {
+        "solution",
+        "technology",
+        "technologie",
+        "system",
+        "industry",
+        "industrie",
+        "trader",
+        "trading",
+        "enterprise",
+        "service",
+        "group",
+        "consulting",
+    }
+)
+
+
+def _format_company_casing(raw_company: str) -> str:
+    tokens = raw_company.split()
+    out: list[str] = []
+    for tok in tokens:
+        low_clean = re.sub(r"[^a-z0-9]", "", tok.lower())
+        if low_clean in ("llp", "it"):
+            out.append(low_clean.upper())
+        elif tok.islower():
+            out.append(tok.capitalize())
+        else:
+            out.append(tok)
+    return " ".join(out)
+
+
+def _extract_company_from_message(msg: str) -> str | None:
+    """Extract a company name from mid-conversation statements like 'He is from Metalab Solutions and he is the CEO.'"""
+    text = (msg or "").strip()
+    if not text:
+        return None
+
+    explicit_patterns = (
+        r"\b(?:he|she|they)(?:'s|'re|\s+(?:is|are|was|were|works|work|working))\s+(?:from|at|with|for)\s+(.+)",
+        r"\b(?:his|her|their)\s+company(?:\s+name)?\s*(?:is|=|:)\s*(.+)",
+        r"\bcompany(?:\s+name)?\s*(?:is|=|:)\s*(.+)",
+    )
+
+    candidates: list[tuple[bool, str]] = []
+    for pat in explicit_patterns:
+        m = re.search(pat, text, flags=re.IGNORECASE)
+        if m:
+            candidates.append((True, m.group(1)))
+
+    for m_from in re.finditer(r"\bfrom\s+(.+)", text, flags=re.IGNORECASE):
+        candidates.append((False, m_from.group(1)))
+
+    for is_explicit, raw_tail in candidates:
+        tail = raw_tail.strip()
+        # Cut at punctuation boundaries (preserve internal dots like Pvt. or Co. only before space+lower/end)
+        tail = re.split(r"[,;!?()\n]", tail, maxsplit=1)[0]
+        tail = re.sub(r"\.\s*$", "", tail).strip()
+        # Cut trailing clauses / verbs ("and he is the CEO", "is a private limited", etc.)
+        tail = re.split(
+            r"\s+and\s+(?!sons\b|brothers\b|co\b|company\b|associates\b|partners\b)"
+            r"|\s+(?:but|who|where|which|that|because|so|since|while|though)\b"
+            r"|\s+(?:is|are|was|were)\s+(?:a|an|the|in|looking|planning|evaluating|trying|based|private|public)\b"
+            r"|\s+(?:he|she|they|we|i)\s+(?:is|are|was|were|has|have|wants?|wanted|needs?|said|told|mentioned|works?|will)\b"
+            r"|\s+(?:today|yesterday|tomorrow|last\s+week|this\s+week|next\s+week|next\s+month)\b",
+            tail,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip()
+
+        tail = re.sub(r"^(?:a\s+company\s+called|a\s+firm\s+called|the)\s+", "", tail, flags=re.IGNORECASE).strip()
+        tail = tail.strip(" .,;:\"'")
+        if not tail:
+            continue
+
+        words = tail.split()
+        if len(words) > 6:
+            continue
+        norm_words = [re.sub(r"[^a-z0-9]", "", w.lower()) for w in words]
+        norm_words = [w for w in norm_words if w]
+        if not norm_words:
+            continue
+        if len(norm_words) == 1 and norm_words[0] in _NON_COMPANY_WORDS:
+            continue
+        if all(w in _NON_COMPANY_WORDS for w in norm_words):
+            continue
+
+        has_suffix = any(w in _BUSINESS_SUFFIXES for w in norm_words)
+        cap_count = sum(1 for w in words if w[:1].isupper())
+
+        if is_explicit:
+            if has_suffix or cap_count >= 1:
+                return _format_company_casing(tail)
+        else:
+            if has_suffix or (len(words) >= 2 and cap_count >= 2):
+                return _format_company_casing(tail)
+
+    return None
+
+
+def _cap_person_token(tok: str) -> str:
+    if tok.lower() == "ji":
+        return "ji"
+    if tok.islower() or tok.isupper():
+        return tok[:1].upper() + tok[1:].lower()
+    return tok
+
+
+def _extract_person_name_from_message(msg: str) -> str | None:
+    """Extract contact person name from phrases like 'I met Manu ji yesterday' or 'spoke to Manuj'."""
+    text = (msg or "").strip()
+    if not text:
+        return None
+    m = re.search(
+        r"\b(?:met|meet|spoke\s+(?:with|to)|talked\s+(?:with|to)|called|visited|speaking\s+(?:with|to)|talking\s+(?:with|to)|meeting\s+with)\s+"
+        r"(?:with\s+)?(?:mr\.?\s+|ms\.?\s+|mrs\.?\s+|dr\.?\s+)?"
+        r"([A-Za-z][a-zA-Z]{1,20})(?:\s+([A-Za-z][a-zA-Z]{1,20}))?",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+
+    first = m.group(1).strip(" .,;")
+    if first.lower() in _PERSON_STOPWORDS or first.lower() in _BUSINESS_SUFFIXES:
+        return None
+
+    second = (m.group(2) or "").strip(" .,;")
+    if second:
+        sec_low = second.lower()
+        if sec_low == "ji":
+            return f"{_cap_person_token(first)} ji"
+        if (
+            second[:1].isupper()
+            and sec_low not in _PERSON_SECOND_STOPWORDS
+            and sec_low not in _PERSON_STOPWORDS
+            and sec_low not in _BUSINESS_SUFFIXES
+        ):
+            return f"{_cap_person_token(first)} {_cap_person_token(second)}"
+
+    return _cap_person_token(first)
+
+
+def _company_similarity_keys(name: str | None) -> tuple[str, set[str], str]:
+    if not name:
+        return "", set(), ""
+    raw_tokens = [t for t in re.sub(r"[^a-z0-9]+", " ", name.lower()).split() if t]
+    if not raw_tokens:
+        return "", set(), ""
+    non_legal = [t for t in raw_tokens if t not in _LEGAL_COMPANY_NOISE] or raw_tokens
+    stemmed = [t[:-1] if (len(t) >= 4 and t.endswith("s")) else t for t in non_legal]
+    core = [t for t in stemmed if t not in _GENERIC_COMPANY_CATEGORY] or stemmed
+    return "".join(core), set(core), "".join(stemmed)
+
+
+def _fuzzy_match_customer_by_company(conn: Any, company: str) -> dict[str, Any] | None:
+    """Fuzzy-match an existing CRM customer by normalised company tokens ('metalab solutions' ≈ 'meta labs solutions')."""
+    q_core_str, q_core_set, q_full_str = _company_similarity_keys(company)
+    if not q_core_str and not q_full_str:
+        return None
+
+    all_customers = rows_to_dicts(conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall())
+    best_score = 0.0
+    best_cust: dict[str, Any] | None = None
+
+    for cust in all_customers:
+        c_core_str, c_core_set, c_full_str = _company_similarity_keys(cust.get("company"))
+        if not c_core_str and not c_full_str:
+            continue
+
+        core_ratio = (
+            SequenceMatcher(None, q_core_str, c_core_str).ratio()
+            if (len(q_core_str) >= 3 and len(c_core_str) >= 3)
+            else 0.0
+        )
+        full_ratio = (
+            SequenceMatcher(None, q_full_str, c_full_str).ratio()
+            if (len(q_full_str) >= 3 and len(c_full_str) >= 3)
+            else 0.0
+        )
+        dice = planner._dice_overlap(q_core_set, c_core_set)
+
+        if core_ratio >= 0.86 or dice >= 0.80 or (full_ratio >= 0.88 and core_ratio >= 0.70):
+            score = max(core_ratio, dice, full_ratio * 0.95)
+            if score > best_score:
+                best_score = score
+                best_cust = cust
+
+    return best_cust
+
+
+def _insert_prospect_account(
+    conn: Any,
+    *,
+    name: str,
+    company: str,
+    rep: str,
+    note_snippet: str,
+    slots: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    slot_map = slots or {}
+    role_title = str(slot_map.get("role") or "").strip() or "Decision Maker"
+    db_ind = _normalize_db_industry(slot_map.get("industry")) or "trading"
+    emp_val = int(slot_map["employees"]) if slot_map.get("employees") else None
+    amt_val = int(slot_map["amount"]) if slot_map.get("amount") else 0
+    dm_val = 1 if slot_map.get("decision_maker") is True else 0
+    stage_val = slot_map.get("stage") if slot_map.get("stage") in STAGES else "qualified"
+    comp_val = (
+        slot_map.get("competitor")
+        if (slot_map.get("competitor") and str(slot_map.get("competitor")).lower() != "none")
+        else None
+    )
+    next_val = slot_map.get("next_step") or None
+
+    ts = now_iso()
+    cur_c = conn.execute(
+        """
+        INSERT INTO customers (
+            name, company, domain, email, phone, city,
+            industry, employees, revenue_inr, seniority, title,
+            owner_rep, source, created_at
+        ) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, 'owner', ?, ?, 'voice_agent', ?)
+        """,
+        (name, company, db_ind, emp_val, role_title, rep or "Priya", ts),
+    )
+    cid = int(cur_c.lastrowid)
+    cur_d = conn.execute(
+        """
+        INSERT INTO deals (
+            customer_id, title, stage, amount, currency,
+            competitor, source, touches, reply_latency_hours,
+            decision_maker, won, closed_at, created_at,
+            next_step, last_note
+        ) VALUES (?, ?, ?, ?, 'INR', ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
+        """,
+        (cid, f"{company} — Mera.work Plan", stage_val, amt_val, comp_val, dm_val, ts, next_val, note_snippet[:240]),
+    )
+    did = int(cur_d.lastrowid)
+    predict.score(did, persist=True, conn=conn)
+    return row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone())  # type: ignore[return-value]
+
+
 _NEW_PROSPECT_RE = re.compile(
     r"(?i:\b(?:met|spoke\s+(?:with|to)|talked\s+(?:with|to)|called|meeting\s+with|new\s+(?:client|prospect|lead|customer)|prospect)\s+)"
-    r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s+(?i:at|from|of)\s+"
+    r"([A-Z][a-z]+(?:\s+(?:ji|[A-Z][a-z]+)){0,2})\s+(?i:at|from|of)\s+"
     r"([A-Z][A-Za-z0-9&.\-]*(?:\s+[A-Z][A-Za-z0-9&.\-]*){0,3})"
 )
 _NEW_PROSPECT_LOWER_RE = re.compile(
@@ -716,7 +1326,13 @@ _COMPANY_ONLY_RE = re.compile(
 )
 
 
-def _try_create_prospect_from_message(conn: Any, message: str, rep: str) -> dict[str, Any] | None:
+def _try_create_prospect_from_message(
+    conn: Any,
+    message: str,
+    rep: str,
+    slots: dict[str, Any] | None = None,
+    prior_rep_messages: list[str] | None = None,
+) -> dict[str, Any] | None:
     """When a rep talks about a brand-new person/company in a blank session, create the CRM account automatically."""
     msg = (message or "").strip()
     if not msg:
@@ -726,54 +1342,134 @@ def _try_create_prospect_from_message(conn: Any, message: str, rep: str) -> dict
 
     m = _NEW_PROSPECT_RE.search(msg)
     if m:
-        name = m.group(1).strip(" .,;")
+        raw_person = m.group(1).strip(" .,;")
+        name = " ".join(_cap_person_token(t) for t in raw_person.split())
         company = m.group(2).strip(" .,;")
     else:
         m_low = _NEW_PROSPECT_LOWER_RE.search(msg)
         if m_low:
             cand_name = m_low.group(1).strip(" .,;")
             cand_comp = m_low.group(2).strip(" .,;")
-            if cand_name.lower() not in ("him", "her", "them", "the", "a", "an", "my", "our") and len(cand_comp) >= 2:
-                name = cand_name.title()
-                company = cand_comp.title()
+            if cand_name.lower() not in _PERSON_STOPWORDS and len(cand_comp) >= 2:
+                name = " ".join(_cap_person_token(t) for t in cand_name.split())
+                company = _format_company_casing(cand_comp)
         if not name or not company:
             m2 = _COMPANY_ONLY_RE.search(msg)
             if m2:
                 cand = m2.group(1).strip(" .,;")
-                if cand.lower() not in ("today", "yesterday", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday"):
+                if cand.lower() not in _NON_COMPANY_WORDS:
                     company = cand
-                    name = f"{cand} Contact"
+                    for candidate_msg in [msg, *(prior_rep_messages or [])]:
+                        extracted_p = _extract_person_name_from_message(candidate_msg)
+                        if extracted_p:
+                            name = extracted_p
+                            break
+                    if not name:
+                        name = f"{cand} Contact"
 
     if not name or not company:
         return None
 
-    ts = now_iso()
-    cur_c = conn.execute(
-        """
-        INSERT INTO customers (
-            name, company, domain, email, phone, city,
-            industry, employees, revenue_inr, seniority, title,
-            owner_rep, source, created_at
-        ) VALUES (?, ?, NULL, NULL, NULL, NULL, 'trading', 25, NULL, 'owner', 'Decision Maker', ?, 'voice_agent', ?)
-        """,
-        (name, company, rep or "Priya", ts),
+    return _insert_prospect_account(
+        conn,
+        name=name,
+        company=company,
+        rep=rep,
+        note_snippet=msg,
+        slots=slots,
     )
-    cid = int(cur_c.lastrowid)
-    cur_d = conn.execute(
-        """
-        INSERT INTO deals (
-            customer_id, title, stage, amount, currency,
-            competitor, source, touches, reply_latency_hours,
-            decision_maker, won, closed_at, created_at,
-            next_step, last_note
-        ) VALUES (?, ?, 'qualified', 15000, 'INR', NULL, 'voice_agent', 1, 8.0, 0, NULL, NULL, ?, ?, ?)
-        """,
-        (cid, f"{company} — Mera.work Plan", ts, "Follow up after initial conversation", msg[:240]),
-    )
-    did = int(cur_d.lastrowid)
-    predict.score(did, persist=True, conn=conn)
-    return row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone())
 
+
+
+def _collect_asked_questions(messages: list[dict[str, Any]]) -> list[str]:
+    """Return ordered list of questions already asked by the coach in this session."""
+    questions: list[str] = []
+    seen: set[str] = set()
+    for m in messages:
+        if m.get("role") != "coach":
+            continue
+        if m.get("payload"):
+            try:
+                meta = json.loads(m["payload"])
+                nq = meta.get("next_question")
+                if nq:
+                    norm_nq = _normalize_question(str(nq))
+                    if norm_nq and norm_nq not in seen:
+                        seen.add(norm_nq)
+                        questions.append(str(nq))
+            except Exception:
+                pass
+        content = (m.get("content") or "").strip()
+        if "?" in content:
+            parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", content) if s.strip()]
+            for part in parts:
+                if part.endswith("?"):
+                    norm_p = _normalize_question(part)
+                    if norm_p and norm_p not in seen:
+                        seen.add(norm_p)
+                        questions.append(part)
+    return questions
+
+
+def _post_check_coach_reply(
+    reply_text: str,
+    prev_coach_reply: str | None,
+    seed_text: str,
+    *,
+    ack_only: bool = False,
+) -> str:
+    """Guarantee coach replies never start with 'Noted' (or use 'noted') and never repeat the previous coach reply."""
+    text = (reply_text or "").strip()
+    if ack_only:
+        if re.match(r"^noted\b", text, flags=re.IGNORECASE) or re.search(r"\bnoted\b", text, flags=re.IGNORECASE):
+            text = _build_continuing_ack({}, message=seed_text, prev_reply=prev_coach_reply or "")
+        if prev_coach_reply and _norm_ws_lower(text) == _norm_ws_lower(prev_coach_reply):
+            for cand in _CONTINUING_ACKS:
+                if _norm_ws_lower(cand) != _norm_ws_lower(prev_coach_reply):
+                    return cand
+        return text
+
+    openers = ("Right", "Makes sense", "Clear", "Good", "Solid", "Understood")
+    op_idx = _stable_hash_idx(seed_text, len(openers))
+
+    m_noted = re.match(
+        r"^(?:got\s+it\s*[—–\-:,.;]+\s*)?noted(?:\s*([—–\-:,.;!]+)\s*|\s+)(.*)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_noted:
+        sep = (m_noted.group(1) or "").strip()
+        rest = (m_noted.group(2) or "").strip()
+        opener = openers[op_idx]
+        if not rest:
+            text = f"{opener}."
+        elif sep.startswith((".", "!")):
+            text = f"{opener}. {rest[:1].upper() + rest[1:]}"
+        else:
+            text = f"{opener} — {rest}"
+    elif re.match(r"^noted\b", text, flags=re.IGNORECASE):
+        text = f"{openers[op_idx]}."
+
+    if re.search(r"\bnoted\b", text, flags=re.IGNORECASE):
+        text = re.sub(r"\bnoted\b", "clear", text, flags=re.IGNORECASE)
+
+    if prev_coach_reply and _norm_ws_lower(text) == _norm_ws_lower(prev_coach_reply):
+        # Swap leading opener or prepend a distinct opener
+        stripped = re.sub(
+            r"^(?:Right|Makes\s+sense|Clear(?:\s+enough)?|Good(?:\s+context)?|Solid(?:\s+context)?|Understood|Helpful\s+context|So)\s*(?:[—–\-:,.;!]+\s*)",
+            "",
+            text,
+            count=1,
+            flags=re.IGNORECASE,
+        ).strip()
+        for step in range(len(openers)):
+            alt_opener = openers[(op_idx + 1 + step) % len(openers)]
+            candidate = crisp_reply(f"{alt_opener} — {stripped or text}", max_chars=220)
+            if _norm_ws_lower(candidate) != _norm_ws_lower(prev_coach_reply):
+                text = candidate
+                break
+
+    return crisp_reply(text, max_chars=220)
 
 
 def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[str, Any]:
@@ -789,7 +1485,8 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
     )
-    _, suggested_q = _pick_next_question(slots, cust, deal)
+    asked_slots: dict[str, int] = {}
+    next_slot, suggested_q = _pick_next_question(slots, cust, deal, asked_slots=asked_slots)
 
     prompt = _build_coach_prompt(
         customer=cust,
@@ -804,6 +1501,9 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         rep_message="",
         suggested_next_question=suggested_q,
         rep_is_continuing=False,
+        next_slot=next_slot,
+        asked_questions=[],
+        last_asked_slot=None,
     )
     raw = llm.call_structured(prompt, CoachTurn)
     engine = llm.get_last_engine()
@@ -812,7 +1512,13 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
     # Always enforce priority-ordered missing slot question when a slot is missing
     raw_next_q = turn.next_question if (turn.next_question and suggested_q) else suggested_q
     reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
-    conv_state = _compute_conversation_state(slots, cust, deal, continuing=False)
+    reply_text = _post_check_coach_reply(reply_text, None, rep_clean, ack_only=False)
+
+    emitted_slot = next_slot if (final_next_q and next_slot) else None
+    if emitted_slot:
+        asked_slots[emitted_slot] = 1
+    last_asked_slot = emitted_slot
+    conv_state = _compute_conversation_state(slots, cust, deal, continuing=False, asked_slots=asked_slots)
 
     session_id = f"cs_{uuid.uuid4().hex[:10]}"
     ts = now_iso()
@@ -820,6 +1526,7 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         "notes": notes_obj,
         "conversion": conversion,
         "next_question": final_next_q,
+        "next_slot": emitted_slot,
         "ack_only": False,
         "conversation_state": conv_state,
         "engine": engine,
@@ -829,8 +1536,9 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         conn.execute(
             """
             INSERT INTO coach_sessions (
-                id, customer_id, deal_id, rep, slots, last_probability, scheduled, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                id, customer_id, deal_id, rep, slots, last_probability, scheduled,
+                asked_slots, last_asked_slot, synced_state, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?)
             """,
             (
                 session_id,
@@ -839,6 +1547,8 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
                 rep_clean,
                 json.dumps(slots),
                 conversion["probability"],
+                json.dumps(asked_slots),
+                last_asked_slot,
                 ts,
                 ts,
             ),
@@ -868,6 +1578,8 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         engine=engine,
         ack_only=False,
         conversation_state=conv_state,
+        asked_slots=asked_slots,
+        last_asked_slot=last_asked_slot,
     )
 
 
@@ -887,26 +1599,11 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         slots = json.loads(sess.get("slots") or "{}")
         prev_prob = sess.get("last_probability")
         scheduled = json.loads(sess["scheduled"]) if sess.get("scheduled") else None
-
-        # If blank session, match an existing customer or auto-create a newly mentioned prospect
-        if customer_id is None:
-            matched_cust = _try_match_customer_from_message(conn, clean_msg)
-            if matched_cust is None:
-                matched_cust = _try_create_prospect_from_message(
-                    conn, clean_msg, sess.get("rep") or "Priya"
-                )
-            if matched_cust is not None:
-                customer_id = int(matched_cust["id"])
-
-        cust, deal, recent_notes, enrichment = _load_customer_context(conn, customer_id, deal_id)
-        if deal is not None and deal_id is None:
-            deal_id = int(deal["id"])
-        if cust is not None and sess.get("customer_id") is None:
-            # Hydrate any empty slots from newly linked CRM customer/deal
-            crm_slots = _init_slots(cust, deal)
-            for k, v in crm_slots.items():
-                if slots.get(k) is None and v is not None:
-                    slots[k] = v
+        asked_slots: dict[str, int] = json.loads(sess.get("asked_slots") or "{}")
+        last_asked_slot: str | None = sess.get("last_asked_slot")
+        synced_state: dict[str, Any] | None = (
+            json.loads(sess["synced_state"]) if sess.get("synced_state") else None
+        )
 
         existing_msgs = rows_to_dicts(
             conn.execute(
@@ -915,34 +1612,117 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             ).fetchall()
         )
 
-    # Pre-extract deterministic slot updates so state + scoring always reflect newly answered slots
-    det_updates = llm._extract_coach_slot_updates(clean_msg, slots)
-    provisional_slots = _normalize_slot_updates(slots, det_updates)
+        prev_meta: dict[str, Any] = {}
+        prev_coach_reply: str | None = None
+        for m in reversed(existing_msgs):
+            if m["role"] == "coach":
+                if prev_coach_reply is None and m.get("content"):
+                    prev_coach_reply = str(m["content"])
+                if not prev_meta and m.get("payload"):
+                    try:
+                        prev_meta = json.loads(m["payload"])
+                    except Exception:
+                        pass
+                if prev_coach_reply is not None and prev_meta:
+                    break
+
+        if not last_asked_slot and prev_meta.get("next_slot"):
+            last_asked_slot = str(prev_meta["next_slot"])
+
+        # Pre-extract deterministic slot updates first so role/industry/employees are ready if a new prospect is created
+        det_updates = llm._extract_coach_slot_updates(
+            clean_msg,
+            slots,
+            last_asked_slot=last_asked_slot,
+        )
+        provisional_slots = _normalize_slot_updates(slots, det_updates)
+
+        created_new_prospect = False
+        prior_rep_msgs = [
+            str(m["content"]) for m in reversed(existing_msgs) if m.get("role") == "rep" and m.get("content")
+        ]
+
+        # If blank session, match an existing customer or resolve/create a newly mentioned company/prospect
+        if customer_id is None:
+            matched_cust = _try_match_customer_from_message(conn, clean_msg)
+            if matched_cust is None:
+                extracted_comp = _extract_company_from_message(clean_msg)
+                if extracted_comp:
+                    matched_cust = _fuzzy_match_customer_by_company(conn, extracted_comp)
+                    if matched_cust is None:
+                        person_name: str | None = None
+                        for candidate_msg in [clean_msg, *prior_rep_msgs]:
+                            person_name = _extract_person_name_from_message(candidate_msg)
+                            if person_name:
+                                break
+                        matched_cust = _insert_prospect_account(
+                            conn,
+                            name=person_name or f"{extracted_comp} Contact",
+                            company=extracted_comp,
+                            rep=sess.get("rep") or "Priya",
+                            note_snippet=clean_msg,
+                            slots=provisional_slots,
+                        )
+                        created_new_prospect = True
+            if matched_cust is None:
+                matched_cust = _try_create_prospect_from_message(
+                    conn,
+                    clean_msg,
+                    sess.get("rep") or "Priya",
+                    slots=provisional_slots,
+                    prior_rep_messages=prior_rep_msgs,
+                )
+                if matched_cust is not None:
+                    created_new_prospect = True
+            if matched_cust is not None:
+                customer_id = int(matched_cust["id"])
+
+        cust, deal, recent_notes, enrichment = _load_customer_context(conn, customer_id, deal_id)
+        if deal is not None and deal_id is None:
+            deal_id = int(deal["id"])
+        if cust is not None and sess.get("customer_id") is None:
+            if created_new_prospect:
+                if provisional_slots.get("stage") is None:
+                    provisional_slots["stage"] = deal.get("stage") if deal else "qualified"
+            else:
+                # Existing CRM account matched: hydrate empty slots from CRM customer/deal
+                crm_slots = _init_slots(cust, deal)
+                for k, v in crm_slots.items():
+                    if provisional_slots.get(k) is None and v is not None:
+                        provisional_slots[k] = v
+
     provisional_conv = _score_conversion(provisional_slots, cust, deal, prev_probability=prev_prob)
     best_windows = best_time(deal, cust)
     proof = get_proof_points(
         provisional_slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
     )
+    earlier_questions = _collect_asked_questions(existing_msgs)
+    seen_norm_qs = {_normalize_question(q) for q in earlier_questions if _normalize_question(q)}
 
     continuing = _is_continuing(clean_msg)
     if continuing:
         # Short ack-only path while rep is mid-briefing: skip LLM call, keep existing notes,
         # emit next_question=None, persist both rep + ack messages, and update slots/score.
-        prev_meta: dict[str, Any] = {}
-        for m in reversed(existing_msgs):
-            if m["role"] == "coach" and m.get("payload"):
-                try:
-                    prev_meta = json.loads(m["payload"])
-                    break
-                except Exception:
-                    pass
-
         final_slots = provisional_slots
         final_conv = provisional_conv
         final_proof = proof
-        reply_text = _build_continuing_ack(det_updates)
+        reply_text = _build_continuing_ack(
+            det_updates,
+            message=clean_msg,
+            prev_reply=prev_coach_reply or "",
+        )
+        reply_text = _post_check_coach_reply(
+            reply_text,
+            prev_coach_reply,
+            clean_msg,
+            ack_only=True,
+        )
         final_next_q = None
+        emitted_slot: str | None = None
+        new_last_asked_slot = last_asked_slot
+        if new_last_asked_slot and final_slots.get(new_last_asked_slot) is not None:
+            new_last_asked_slot = None
         notes_obj = prev_meta.get("notes") or {
             "talking_points": [],
             "private_notes": "",
@@ -950,9 +1730,13 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         }
         engine = prev_meta.get("engine") or "local"
         ack_only = True
-        conv_state = _compute_conversation_state(final_slots, cust, deal, continuing=True)
+        conv_state = _compute_conversation_state(
+            final_slots, cust, deal, continuing=True, asked_slots=asked_slots
+        )
     else:
-        _, suggested_q = _pick_next_question(provisional_slots, cust, deal)
+        provisional_next_slot, suggested_q = _pick_next_question(
+            provisional_slots, cust, deal, asked_slots=asked_slots
+        )
 
         prompt = _build_coach_prompt(
             customer=cust,
@@ -967,6 +1751,9 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             rep_message=clean_msg,
             suggested_next_question=suggested_q,
             rep_is_continuing=False,
+            next_slot=provisional_next_slot,
+            asked_questions=earlier_questions,
+            last_asked_slot=last_asked_slot,
         )
         raw = llm.call_structured(prompt, CoachTurn)
         engine = llm.get_last_engine()
@@ -979,21 +1766,53 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             final_slots.get("industry") or (cust.get("industry") if cust else None),
             exclude_customer_id=int(cust["id"]) if cust else None,
         )
-        _, final_suggested_q = _pick_next_question(final_slots, cust, deal)
-        raw_next_q = (
-            turn.next_question
-            if (turn.next_question and final_suggested_q)
-            else final_suggested_q
+        final_next_slot, final_suggested_q = _pick_next_question(
+            final_slots, cust, deal, asked_slots=asked_slots
         )
+
+        # Deduplicate next_question against all earlier coach questions in this session
+        llm_next_q = (turn.next_question or "").strip() or None
+        if not final_suggested_q:
+            raw_next_q = None
+        elif llm_next_q and _normalize_question(llm_next_q) not in seen_norm_qs:
+            raw_next_q = llm_next_q
+        elif _normalize_question(final_suggested_q) not in seen_norm_qs:
+            raw_next_q = final_suggested_q
+        else:
+            raw_next_q = None
+
+        # If turn.reply ended with a repeated question that we just replaced/dropped, align turn.reply too
+        if turn.reply and "?" in turn.reply:
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", turn.reply.strip()) if s.strip()]
+            if sentences and sentences[-1].endswith("?") and _normalize_question(sentences[-1]) in seen_norm_qs:
+                prefix_sents = sentences[:-1]
+                if raw_next_q:
+                    turn.reply = (" ".join(prefix_sents) + " " + raw_next_q).strip()
+                elif prefix_sents:
+                    turn.reply = " ".join(prefix_sents)
+
         reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
+        reply_text = _post_check_coach_reply(
+            reply_text,
+            prev_coach_reply,
+            clean_msg,
+            ack_only=False,
+        )
         ack_only = False
-        conv_state = _compute_conversation_state(final_slots, cust, deal, continuing=False)
+        emitted_slot = final_next_slot if (final_next_q and final_next_slot) else None
+        if emitted_slot:
+            asked_slots[emitted_slot] = int(asked_slots.get(emitted_slot, 0) or 0) + 1
+        new_last_asked_slot = emitted_slot
+        conv_state = _compute_conversation_state(
+            final_slots, cust, deal, continuing=False, asked_slots=asked_slots
+        )
 
     ts = now_iso()
     turn_meta = {
         "notes": notes_obj,
         "conversion": final_conv,
         "next_question": final_next_q,
+        "next_slot": emitted_slot,
         "ack_only": ack_only,
         "conversation_state": conv_state,
         "engine": engine,
@@ -1017,7 +1836,8 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         conn.execute(
             """
             UPDATE coach_sessions
-            SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?, updated_at = ?
+            SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
+                asked_slots = ?, last_asked_slot = ?, updated_at = ?
             WHERE id = ?
             """,
             (
@@ -1025,6 +1845,8 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
                 int(deal["id"]) if deal else None,
                 json.dumps(final_slots),
                 final_conv["probability"],
+                json.dumps(asked_slots),
+                new_last_asked_slot,
                 ts,
                 session_id,
             ),
@@ -1055,7 +1877,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         }
         return refreshed
 
-    return _build_session_payload(
+    payload = _build_session_payload(
         session_id=session_id,
         rep=sess.get("rep") or "Priya",
         customer=cust,
@@ -1071,7 +1893,28 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         engine=engine,
         ack_only=ack_only,
         conversation_state=conv_state,
+        asked_slots=asked_slots,
+        last_asked_slot=new_last_asked_slot,
     )
+
+    # Auto-sync when customer is linked and either brief_complete or captured slots differ from synced_state
+    prev_synced_slots = (synced_state or {}).get("slots")
+    if cust is not None and (conv_state == "brief_complete" or final_slots != prev_synced_slots):
+        sync_res = sync_to_crm(session_id)
+        synced_sess = sync_res.get("session") or {}
+        if synced_sess.get("customer"):
+            payload["customer"] = synced_sess["customer"]
+        if synced_sess.get("deal"):
+            payload["deal"] = synced_sess["deal"]
+        payload["synced"] = {
+            "ok": True,
+            "written": sync_res.get("written") or [],
+            "deal_id": sync_res.get("deal_id"),
+            "note_id": sync_res.get("note_id"),
+            "activity_id": sync_res.get("activity_id"),
+        }
+
+    return payload
 
 
 def get_session(session_id: str) -> dict[str, Any]:
@@ -1091,6 +1934,8 @@ def get_session(session_id: str) -> dict[str, Any]:
 
     slots = json.loads(sess.get("slots") or "{}")
     scheduled = json.loads(sess["scheduled"]) if sess.get("scheduled") else None
+    asked_slots: dict[str, int] = json.loads(sess.get("asked_slots") or "{}")
+    last_asked_slot: str | None = sess.get("last_asked_slot")
 
     last_meta: dict[str, Any] = {}
     for m in reversed(msgs):
@@ -1107,7 +1952,7 @@ def get_session(session_id: str) -> dict[str, Any]:
         slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
     )
-    _, det_q = _pick_next_question(slots, cust, deal)
+    _, det_q = _pick_next_question(slots, cust, deal, asked_slots=asked_slots)
     next_q = last_meta.get("next_question") if "next_question" in last_meta else det_q
     notes_obj = last_meta.get("notes") or {
         "talking_points": [],
@@ -1117,7 +1962,7 @@ def get_session(session_id: str) -> dict[str, Any]:
     engine = last_meta.get("engine") or "fallback"
     ack_only = bool(last_meta.get("ack_only", False))
     conv_state = last_meta.get("conversation_state") or _compute_conversation_state(
-        slots, cust, deal, continuing=ack_only
+        slots, cust, deal, continuing=ack_only, asked_slots=asked_slots
     )
 
     return _build_session_payload(
@@ -1136,6 +1981,8 @@ def get_session(session_id: str) -> dict[str, Any]:
         engine=engine,
         ack_only=ack_only,
         conversation_state=conv_state,
+        asked_slots=asked_slots,
+        last_asked_slot=last_asked_slot,
     )
 
 
@@ -1301,7 +2148,7 @@ _SYNC_INTENT_RE = re.compile(
 
 
 def sync_to_crm(session_id: str) -> dict[str, Any]:
-    """Commit everything learned in a conversational AI session into deals, notes, activities, and predictions."""
+    """Commit everything learned in a conversational AI session into customers, deals, notes, activities, and predictions."""
     session_payload = get_session(session_id)
     slots = session_payload.get("slots") or {}
     notes_obj = session_payload.get("notes") or {}
@@ -1320,6 +2167,9 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
         customer_id = sess.get("customer_id")
         deal_id = sess.get("deal_id")
         rep_name = sess.get("rep") or "Priya"
+        prev_synced: dict[str, Any] = (
+            json.loads(sess["synced_state"]) if sess.get("synced_state") else {}
+        )
 
         if customer_id is None:
             raise ValueError("Mention a client or company first so I know which CRM account to update.")
@@ -1327,6 +2177,59 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
         cust = row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (int(customer_id),)).fetchone())
         if not cust:
             raise LookupError(f"Customer {customer_id} not found")
+
+        # 1. Update customers row (title <- role, industry <- industry, employees <- employees)
+        cust_title = cust.get("title")
+        slot_role = str(slots.get("role") or "").strip() or None
+        if slot_role and (
+            not cust_title
+            or cust_title in ("Decision Maker", "Contact", "Founder / Manager", "Prospect")
+            or cust.get("source") == "voice_agent"
+            or slot_role != cust_title
+        ):
+            new_cust_title = slot_role
+        else:
+            new_cust_title = cust_title
+
+        cust_industry = cust.get("industry")
+        slot_ind_norm = _normalize_db_industry(slots.get("industry"))
+        if slot_ind_norm and (
+            not cust_industry
+            or (cust.get("source") == "voice_agent" and cust_industry == "trading")
+            or slot_ind_norm != cust_industry
+        ):
+            new_cust_industry = slot_ind_norm
+        else:
+            new_cust_industry = cust_industry
+
+        cust_employees = cust.get("employees")
+        slot_emp = int(slots["employees"]) if slots.get("employees") else None
+        if slot_emp and slot_emp > 0 and (
+            not cust_employees
+            or cust.get("source") == "voice_agent"
+            or slot_emp != int(cust_employees)
+        ):
+            new_cust_employees: int | None = slot_emp
+        else:
+            new_cust_employees = cust_employees
+
+        if (
+            new_cust_title != cust_title
+            or new_cust_industry != cust_industry
+            or new_cust_employees != cust_employees
+        ):
+            conn.execute(
+                """
+                UPDATE customers
+                SET title = ?, industry = ?, employees = ?
+                WHERE id = ?
+                """,
+                (new_cust_title, new_cust_industry, new_cust_employees, int(customer_id)),
+            )
+            cust["title"] = new_cust_title
+            cust["industry"] = new_cust_industry
+            cust["employees"] = new_cust_employees
+            written.append(f"Updated customer ({cust.get('company') or cust.get('name')})")
 
         deal = None
         if deal_id is not None:
@@ -1339,31 +2242,72 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                 ).fetchone()
             )
 
-        # Build concise structured CRM summary from captured conversation slots
+        # 2. Build full structured CRM note summary from all captured details + private notes
         summary_parts: list[str] = []
         if slots.get("stage"):
             summary_parts.append(f"Stage: {slots['stage']}")
-        if slots.get("amount"):
-            summary_parts.append(f"Budget: INR {int(slots['amount']):,}")
+
+        dm_name = (cust.get("name") or "").strip()
+        dm_role = (slot_role or (cust.get("title") or "").strip())
+        if dm_role == "Decision Maker":
+            dm_role = ""
         if slots.get("decision_maker") is True:
-            summary_parts.append("Decision maker confirmed")
+            if dm_name and dm_role:
+                summary_parts.append(f"Decision maker: {dm_name} ({dm_role})")
+            elif dm_name or dm_role:
+                summary_parts.append(f"Decision maker: {dm_name or dm_role}")
+            else:
+                summary_parts.append("Decision maker: confirmed")
+        elif slots.get("decision_maker") is False:
+            summary_parts.append("Decision maker: not confirmed")
+        elif dm_role:
+            summary_parts.append(f"Role: {dm_role}")
+
+        if slots.get("industry"):
+            summary_parts.append(f"Industry: {slots['industry']}")
+
+        emp_for_note = slot_emp or cust.get("employees")
+        if emp_for_note:
+            summary_parts.append(f"Employees: {int(emp_for_note)}")
+
+        if slots.get("amount") and slots.get("budget") and str(slots["budget"]) != str(slots["amount"]):
+            summary_parts.append(f"Budget: INR {int(slots['amount']):,} ({slots['budget']})")
+        elif slots.get("amount"):
+            summary_parts.append(f"Budget: INR {int(slots['amount']):,}")
+        elif slots.get("budget"):
+            summary_parts.append(f"Budget: {slots['budget']}")
+
         if slots.get("timeline"):
             summary_parts.append(f"Timeline: {slots['timeline']}")
         if slots.get("competitor") and str(slots["competitor"]).lower() != "none":
             summary_parts.append(f"Competitor: {slots['competitor']}")
+        elif slots.get("competitor") and str(slots["competitor"]).lower() == "none":
+            summary_parts.append("Competitor: none")
         if slots.get("pain"):
             summary_parts.append(f"Pain: {slots['pain']}")
         if slots.get("next_step"):
             summary_parts.append(f"Next step: {slots['next_step']}")
 
         private_summary = (notes_obj.get("private_notes") or "").strip()
-        if summary_parts:
-            note_body = f"AI Conversation Sync ({cust.get('company') or cust.get('name')}): " + " · ".join(summary_parts) + "."
+        if summary_parts and private_summary:
+            note_body = (
+                f"AI Conversation Sync ({cust.get('company') or cust.get('name')}): "
+                + " · ".join(summary_parts)
+                + f". Private notes: {private_summary}"
+            )
+        elif summary_parts:
+            note_body = (
+                f"AI Conversation Sync ({cust.get('company') or cust.get('name')}): "
+                + " · ".join(summary_parts)
+                + "."
+            )
         elif private_summary:
             note_body = private_summary
         else:
             note_body = f"Conversation synced with {cust.get('name')} ({cust.get('company')})."
 
+        # 3. Upsert deal (only store total `amount` when set — never store a per-employee rate as deal amount)
+        already_synced_deal = bool(prev_synced.get("deal_id"))
         if deal is not None:
             deal_id = int(deal["id"])
             new_stage = slots.get("stage") if slots.get("stage") in STAGES else deal.get("stage")
@@ -1373,9 +2317,15 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                 if slots.get("competitor") and str(slots["competitor"]).lower() != "none"
                 else deal.get("competitor")
             )
-            new_dm = 1 if (slots.get("decision_maker") is True or deal.get("decision_maker")) else 0
+            if slots.get("decision_maker") is True:
+                new_dm = 1
+            elif slots.get("decision_maker") is False:
+                new_dm = 0
+            else:
+                new_dm = 1 if deal.get("decision_maker") else 0
             new_next = slots.get("next_step") or deal.get("next_step")
-            new_touches = int(deal.get("touches") or 1) + 1
+            base_touches = int(deal.get("touches") or 1)
+            new_touches = base_touches if already_synced_deal else (base_touches + 1)
             won_val = 1 if new_stage == "won" else (0 if new_stage == "lost" else deal.get("won"))
             closed_at = ts if won_val is not None and not deal.get("closed_at") else deal.get("closed_at")
 
@@ -1402,8 +2352,13 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
             written.append(f"Updated deal ({new_stage}, INR {new_amount:,})")
         else:
             new_stage = slots.get("stage") if slots.get("stage") in STAGES else "qualified"
-            new_amount = int(slots["amount"]) if slots.get("amount") else 15000
+            new_amount = int(slots["amount"]) if slots.get("amount") else 0
             new_dm = 1 if slots.get("decision_maker") is True else 0
+            new_comp = (
+                slots.get("competitor")
+                if (slots.get("competitor") and str(slots.get("competitor")).lower() != "none")
+                else None
+            )
             cur_d = conn.execute(
                 """
                 INSERT INTO deals (
@@ -1418,10 +2373,10 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                     f"{cust.get('company') or cust.get('name')} — Mera.work Plan",
                     new_stage,
                     new_amount,
-                    slots.get("competitor"),
+                    new_comp,
                     new_dm,
                     ts,
-                    slots.get("next_step") or "Follow up",
+                    slots.get("next_step") or None,
                     note_body,
                 ),
             )
@@ -1429,16 +2384,38 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
             conn.execute("UPDATE coach_sessions SET deal_id = ? WHERE id = ?", (deal_id, session_id))
             written.append(f"Created deal ({new_stage}, INR {new_amount:,})")
 
-        cur_n = conn.execute(
-            """
-            INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (int(customer_id), deal_id, rep_name, note_body, transcript_text, ts),
-        )
-        note_id = int(cur_n.lastrowid)
-        written.append("Saved conversation note")
+        # 4. Idempotent note upsert: update stored note_id when re-syncing instead of inserting duplicates
+        prev_note_id = prev_synced.get("note_id")
+        existing_note = None
+        if prev_note_id is not None:
+            existing_note = conn.execute(
+                "SELECT id FROM notes WHERE id = ?",
+                (int(prev_note_id),),
+            ).fetchone()
 
+        if existing_note is not None:
+            note_id = int(existing_note["id"])
+            conn.execute(
+                """
+                UPDATE notes
+                SET customer_id = ?, deal_id = ?, rep = ?, body = ?, transcript = ?
+                WHERE id = ?
+                """,
+                (int(customer_id), deal_id, rep_name, note_body, transcript_text, note_id),
+            )
+            written.append("Updated conversation note")
+        else:
+            cur_n = conn.execute(
+                """
+                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (int(customer_id), deal_id, rep_name, note_body, transcript_text, ts),
+            )
+            note_id = int(cur_n.lastrowid)
+            written.append("Saved conversation note")
+
+        # 5. Idempotent open activity for next_step
         activity_id: int | None = None
         next_step = (slots.get("next_step") or "").strip()
         if next_step:
@@ -1446,22 +2423,50 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                 "SELECT id FROM activities WHERE deal_id = ? AND title = ? AND status = 'open' LIMIT 1",
                 (deal_id, next_step),
             ).fetchone()
-            if not existing_act:
-                due_date = (crm._now_ist_naive() + crm.timedelta(days=1)).strftime("%Y-%m-%d")
-                cur_a = conn.execute(
-                    """
-                    INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
-                    VALUES (?, ?, ?, ?, 'open', ?)
-                    """,
-                    (deal_id, int(customer_id), next_step, due_date, ts),
+            if existing_act:
+                activity_id = int(existing_act["id"])
+            else:
+                prev_act_id = prev_synced.get("activity_id")
+                prev_open_act = (
+                    conn.execute(
+                        "SELECT id FROM activities WHERE id = ? AND status = 'open'",
+                        (int(prev_act_id),),
+                    ).fetchone()
+                    if prev_act_id is not None
+                    else None
                 )
-                activity_id = int(cur_a.lastrowid)
-                written.append(f"Task added: {next_step}")
+                if prev_open_act:
+                    activity_id = int(prev_open_act["id"])
+                    conn.execute(
+                        "UPDATE activities SET deal_id = ?, customer_id = ?, title = ? WHERE id = ?",
+                        (deal_id, int(customer_id), next_step, activity_id),
+                    )
+                    written.append(f"Task updated: {next_step}")
+                else:
+                    due_date = (crm._now_ist_naive() + crm.timedelta(days=1)).strftime("%Y-%m-%d")
+                    cur_a = conn.execute(
+                        """
+                        INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
+                        VALUES (?, ?, ?, ?, 'open', ?)
+                        """,
+                        (deal_id, int(customer_id), next_step, due_date, ts),
+                    )
+                    activity_id = int(cur_a.lastrowid)
+                    written.append(f"Task added: {next_step}")
+        elif prev_synced.get("activity_id") is not None:
+            activity_id = int(prev_synced["activity_id"])
 
-        pred = predict.score(deal_id, persist=True, conn=conn)
+        slots_changed = prev_synced.get("slots") != slots or not already_synced_deal
+        pred = predict.score(deal_id, persist=slots_changed, conn=conn)
+        new_synced_state = {
+            "note_id": note_id,
+            "activity_id": activity_id,
+            "deal_id": deal_id,
+            "slots": dict(slots),
+        }
         conn.execute(
-            "UPDATE coach_sessions SET last_probability = ?, updated_at = ? WHERE id = ?",
-            (pred["probability"], ts, session_id),
+            "UPDATE coach_sessions SET last_probability = ?, synced_state = ?, updated_at = ? WHERE id = ?",
+            (pred["probability"], json.dumps(new_synced_state), ts, session_id),
         )
 
     refreshed = get_session(session_id)
