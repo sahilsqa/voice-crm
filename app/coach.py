@@ -320,6 +320,32 @@ def get_proof_points(
     return proofs
 
 
+def crisp_reply(text: str | None, max_chars: int = 220) -> str:
+    """Post-process coach replies so they stay short, plain, and speech-friendly."""
+    return llm.crisp_reply(text, max_chars=max_chars)
+
+
+def _clamp_turn_fields(
+    turn: CoachTurn,
+    final_next_q: str | None,
+) -> tuple[str, str | None, dict[str, Any]]:
+    reply_text = crisp_reply(turn.reply, max_chars=220)
+    clamped_next_q = (llm.clamp_text(final_next_q, 120) or None) if final_next_q else None
+    clamped_tps = [
+        tp for tp in (llm.clamp_text(item, 140) for item in (turn.talking_points or [])) if tp
+    ][:3]
+    clamped_notes = llm.clamp_text(turn.private_notes, 320)
+    clamped_opening = (
+        (llm.clamp_text(turn.opening_line, 160) or None) if turn.opening_line else None
+    )
+    notes_obj = {
+        "talking_points": clamped_tps,
+        "private_notes": clamped_notes,
+        "opening_line": clamped_opening,
+    }
+    return reply_text, clamped_next_q, notes_obj
+
+
 def _pick_next_question(
     slots: dict[str, Any],
     customer: dict[str, Any] | None,
@@ -329,49 +355,48 @@ def _pick_next_question(
     if not customer:
         return (
             "customer",
-            "Which customer or company are you preparing to call so I can load their CRM history?",
+            "Which customer or company are you preparing to call?",
         )
 
     cust_name = customer.get("name") or "the contact"
     company = customer.get("company") or "the account"
-    industry = (slots.get("industry") or customer.get("industry") or "B2B").replace("_", " ")
     amount = slots.get("amount") or (deal.get("amount") if deal else None)
     amt_str = f"INR {int(amount):,}" if amount else "this rollout"
 
     if slots.get("decision_maker") is None:
         return (
             "decision_maker",
-            f"Has {cust_name} confirmed who signs off on {amt_str} for {company}?",
+            f"Has {cust_name} confirmed who signs off on {amt_str} at {company}?",
         )
 
     if not slots.get("budget") and not slots.get("amount"):
         return (
             "budget",
-            f"What annual budget range in INR has {company} set aside for their {industry} workforce monitoring / attendance tools?",
+            f"What annual INR budget has {company} set aside for Mera.work?",
         )
 
     if not slots.get("timeline"):
         return (
             "timeline",
-            f"When does {cust_name} need Mera.work live at {company} (target month or go-live date)?",
+            f"When does {cust_name} need Mera.work live at {company}?",
         )
 
     if not slots.get("competitor"):
         return (
             "competitor",
-            f"Is {company} evaluating any competitor alongside Mera.work, or moving off WhatsApp/spreadsheets?",
+            f"Is {company} evaluating any competitor alongside Mera.work?",
         )
 
     if not slots.get("pain"):
         return (
             "pain",
-            f"What is the single biggest operations bottleneck {company} wants Mera.work to fix first?",
+            f"What is the biggest team tracking bottleneck {company} wants to fix first?",
         )
 
     if not slots.get("next_step"):
         return (
             "next_step",
-            f"What concrete next step will move {company} forward after your next call (pilot, proposal, or sign-off)?",
+            f"What concrete next step will move {company} forward after your call?",
         )
 
     return None, None
@@ -481,10 +506,12 @@ SUGGESTED_NEXT_QUESTION: {suggested_next_question or ""}
 Rules:
 1. Never invent customer facts not in CRM, enrichment, or the rep's messages.
 2. Extract any new deal facts from REP_MESSAGE into `slot_updates` (allowed keys: decision_maker, budget, timeline, competitor, pain, next_step, industry, amount, stage).
-3. Write `reply` in 2-4 crisp conversational sentences tailored to Indian B2B sales in INR. Ask at most ONE question (focus on the highest-priority missing slot: SUGGESTED_NEXT_QUESTION).
-4. Set `next_question` to the single highest-priority unanswered question (or null if all slots are filled). Never ask about a slot already filled in CURRENT_SLOTS_JSON.
-5. Reference industry proof points by company name ("clients like X in your industry use Mera.work...").
-6. Provide 3-5 actionable `talking_points`, a 3-5 sentence internal `private_notes` summary (only visible in-app), and a natural `opening_line`.
+3. `reply`: 1-2 short sentences, <= 30 words total. One acknowledgement of what the rep said + one insight or proof mention + at most ONE short question (only if SUGGESTED_NEXT_QUESTION is non-empty). No filler ("Certainly", "Great question", "I'd be happy to"), no restating the deal numbers unless essential, no bullet lists.
+4. `next_question`: <= 15 words, plain question (or null if all slots are filled). Never ask about a slot already filled in CURRENT_SLOTS_JSON.
+5. `talking_points`: 2-3 items, each <= 12 words.
+6. `private_notes`: max 2 sentences (<= 35 words).
+7. `opening_line`: <= 18 words.
+8. Never talk about yourself as a product or mention third-party API vendors.
 """
 
 
@@ -557,7 +584,14 @@ def _build_session_payload(
         "best_time": best_windows,
         "proof": proof,
         "notes": notes_obj,
-        "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+        "messages": [
+            {
+                "role": m["role"],
+                "content": m["content"],
+                **({"created_at": m["created_at"]} if m.get("created_at") else {}),
+            }
+            for m in messages
+        ],
         "scheduled": scheduled,
         "engine": engine,
     }
@@ -604,17 +638,8 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
     turn = CoachTurn.model_validate(raw)
 
     # Always enforce priority-ordered missing slot question when a slot is missing
-    final_next_q = (
-        turn.next_question
-        if (engine not in ("local", "fallback") and turn.next_question and suggested_q)
-        else suggested_q
-    )
-
-    notes_obj = {
-        "talking_points": list(turn.talking_points),
-        "private_notes": turn.private_notes,
-        "opening_line": turn.opening_line,
-    }
+    raw_next_q = turn.next_question if (turn.next_question and suggested_q) else suggested_q
+    reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
 
     session_id = f"cs_{uuid.uuid4().hex[:10]}"
     ts = now_iso()
@@ -648,10 +673,10 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
             INSERT INTO coach_messages (session_id, role, content, payload, created_at)
             VALUES (?, 'coach', ?, ?, ?)
             """,
-            (session_id, turn.reply, json.dumps(turn_meta), ts),
+            (session_id, reply_text, json.dumps(turn_meta), ts),
         )
 
-    messages = [{"role": "coach", "content": turn.reply}]
+    messages = [{"role": "coach", "content": reply_text, "created_at": ts}]
     return _build_session_payload(
         session_id=session_id,
         rep=rep_clean,
@@ -704,7 +729,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
 
         existing_msgs = rows_to_dicts(
             conn.execute(
-                "SELECT role, content, payload FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
+                "SELECT role, content, payload, created_at FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
                 (session_id,),
             ).fetchall()
         )
@@ -745,17 +770,12 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         exclude_customer_id=int(cust["id"]) if cust else None,
     )
     _, final_suggested_q = _pick_next_question(final_slots, cust, deal)
-    final_next_q = (
+    raw_next_q = (
         turn.next_question
-        if (engine not in ("local", "fallback") and turn.next_question and final_suggested_q)
+        if (turn.next_question and final_suggested_q)
         else final_suggested_q
     )
-
-    notes_obj = {
-        "talking_points": list(turn.talking_points),
-        "private_notes": turn.private_notes,
-        "opening_line": turn.opening_line,
-    }
+    reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
     ts = now_iso()
     turn_meta = {
         "notes": notes_obj,
@@ -777,7 +797,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             INSERT INTO coach_messages (session_id, role, content, payload, created_at)
             VALUES (?, 'coach', ?, ?, ?)
             """,
-            (session_id, turn.reply, json.dumps(turn_meta), ts),
+            (session_id, reply_text, json.dumps(turn_meta), ts),
         )
         conn.execute(
             """
@@ -796,8 +816,8 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         )
 
     all_msgs = existing_msgs + [
-        {"role": "rep", "content": clean_msg},
-        {"role": "coach", "content": turn.reply},
+        {"role": "rep", "content": clean_msg, "created_at": ts},
+        {"role": "coach", "content": reply_text, "created_at": ts},
     ]
     return _build_session_payload(
         session_id=session_id,
@@ -826,7 +846,7 @@ def get_session(session_id: str) -> dict[str, Any]:
         cust, deal, _, _ = _load_customer_context(conn, sess.get("customer_id"), sess.get("deal_id"))
         msgs = rows_to_dicts(
             conn.execute(
-                "SELECT role, content, payload FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
+                "SELECT role, content, payload, created_at FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
                 (session_id,),
             ).fetchall()
         )

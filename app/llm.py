@@ -98,6 +98,7 @@ def _call_openai_compatible(
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.1,
+        "max_tokens": 400,
         "response_format": {"type": "json_object"},
     }
     headers = {
@@ -613,6 +614,44 @@ def _extract_coach_slot_updates(rep_message: str, current_slots: dict[str, Any])
     return updates
 
 
+def _clean_plain_text(text: str | None) -> str:
+    """Collapse whitespace and strip markdown **, backticks, and leading dashes."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"(?m)^\s*[-–—•]+\s*", "", str(text))
+    cleaned = cleaned.replace("**", "").replace("`", "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"^[-–—•]+\s*", "", cleaned).strip()
+    return cleaned
+
+
+def clamp_text(text: str | None, max_chars: int) -> str:
+    """Clean text and clamp to max_chars at a word boundary with ellipsis."""
+    cleaned = _clean_plain_text(text)
+    if len(cleaned) <= max_chars:
+        return cleaned
+    limit = max(1, max_chars - 1)
+    cutoff = cleaned[:limit]
+    if " " in cutoff:
+        cutoff = cutoff.rsplit(" ", 1)[0]
+    cutoff = cutoff.rstrip(" ,;:-–—")
+    if not cutoff:
+        cutoff = cleaned[:limit].rstrip()
+    return cutoff + "…"
+
+
+def crisp_reply(text: str | None, max_chars: int = 220) -> str:
+    """Keep coach replies crisp: plain text, <=2 sentences if over cap, <=max_chars."""
+    cleaned = _clean_plain_text(text)
+    if len(cleaned) <= max_chars:
+        return cleaned
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    shortened = " ".join(sentences[:2]).strip() if sentences else cleaned
+    if len(shortened) <= max_chars:
+        return shortened
+    return clamp_text(shortened, max_chars)
+
+
 def _local_extract_coach(prompt: str) -> dict[str, Any]:
     all_labels = (
         "CUSTOMER", "COMPANY", "TITLE", "CITY", "INDUSTRY", "STAGE", "AMOUNT",
@@ -661,15 +700,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     slot_updates = _extract_coach_slot_updates(rep_message, current_slots)
     merged = {**current_slots, **slot_updates}
 
-    # Build industry proof mention
-    proof_line = ""
     first_proof = proof_list[0] if proof_list else None
-    if first_proof:
-        proof_line = (
-            f"Clients like {first_proof.get('company')} in {str(first_proof.get('industry', industry)).replace('_', ' ')} "
-            f"use Mera.work ({first_proof.get('benefit', 'streamlined employee monitoring and productivity reporting')})."
-        )
-
     is_blank = not customer or customer.lower() in ("unknown", "none", "new prospect")
     comp_display = company or "this account"
     cust_display = customer or "the prospect"
@@ -679,105 +710,93 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     has_comp = bool(comp_competitor and str(comp_competitor).lower() not in ("none", "null", "n/a"))
 
     if is_blank and not rep_message:
-        reply = (
-            "Ready to prep your next call. Tell me which customer or company you are working on, "
-            "and I will pull CRM context, win likelihood, and industry proof for Mera.work."
-        )
-        next_q = suggested_q or "Which customer or company are you preparing to call?"
+        next_q: str | None = suggested_q or "Which customer or company are you preparing to call?"
+        reply = f"Ready to prep your call. {next_q}"
     elif rep_message:
         ack_bits: list[str] = []
         if slot_updates.get("decision_maker") is True:
-            ack_bits.append("decision-maker sign-off confirmed")
+            ack_bits.append("decision-maker confirmed")
         if slot_updates.get("amount"):
-            ack_bits.append(f"budget updated to INR {int(slot_updates['amount']):,}")
+            ack_bits.append(f"budget INR {int(slot_updates['amount']):,}")
         if slot_updates.get("timeline"):
-            ack_bits.append(f"target timeline set to {slot_updates['timeline']}")
+            ack_bits.append(f"timeline {slot_updates['timeline']}")
         if slot_updates.get("competitor"):
-            ack_bits.append(f"competitor noted ({slot_updates['competitor']})")
+            ack_bits.append(f"competitor {slot_updates['competitor']}")
         if slot_updates.get("pain"):
-            ack_bits.append("core pain captured")
+            ack_bits.append("pain captured")
         if slot_updates.get("next_step"):
-            ack_bits.append(f"next step logged ({slot_updates['next_step']})")
+            ack_bits.append("next step logged")
 
         ack_text = (
-            "Got it — " + ", ".join(ack_bits) + "."
+            "Got it — " + ", ".join(ack_bits[:2]) + "."
             if ack_bits
-            else f"Noted your update for {comp_display}."
+            else f"Noted for {comp_display}."
         )
-        outlook = f"Current win likelihood sits at {conv_pct} (Tier {conv_tier})."
-        q_part = suggested_q or f"Shall we lock a call slot during {best_win}?"
-        parts = [ack_text, outlook]
-        if proof_line:
-            parts.append(proof_line)
-        parts.append(q_part)
-        reply = " ".join(parts[:4])
-        next_q = suggested_q or None
+        if suggested_q:
+            reply = f"{ack_text} {suggested_q}"
+            next_q = suggested_q
+        elif first_proof:
+            reply = f"{ack_text} Win chance is {conv_pct} — cite {first_proof.get('company')} and book {best_win}."
+            next_q = None
+        else:
+            reply = f"{ack_text} Win chance is {conv_pct} — lock a call during {best_win}."
+            next_q = None
     else:
-        intro = (
-            f"Loaded {cust_display} at {comp_display} ({ind_display}, stage: {stage}"
-            + (f", INR {int(amt_val):,}" if str(amt_val).isdigit() else "")
-            + f"). Current conversion outlook is {conv_pct} (Tier {conv_tier})."
+        proof_note = (
+            f" Cite {first_proof.get('company')} as peer proof."
+            if first_proof and not suggested_q
+            else ""
         )
-        q_part = suggested_q or f"Want to schedule a call in the {best_win} window?"
-        parts = [intro]
-        if proof_line:
-            parts.append(proof_line)
-        parts.append(q_part)
-        reply = " ".join(parts)
-        next_q = suggested_q or None
+        intro = f"{cust_display} at {comp_display} sits at {conv_pct} (Tier {conv_tier})."
+        if suggested_q:
+            reply = f"{intro} {suggested_q}"
+            next_q = suggested_q
+        else:
+            reply = f"{intro}{proof_note} Ready to book {best_win}?"
+            next_q = None
 
     talking_points: list[str] = [
-        f"Call during {best_win} and open with a concise 15-minute agenda focused on {comp_display}'s team tracking.",
+        f"Call during {best_win} with a tight 15-minute agenda.",
     ]
     if first_proof:
         talking_points.append(
-            f"Cite peer proof: {first_proof.get('company')} ({str(first_proof.get('industry', ind_display)).replace('_', ' ')}) uses Mera.work — {first_proof.get('benefit')}."
+            f"Cite {first_proof.get('company')} using Mera.work for team tracking."
         )
     if has_comp:
         talking_points.append(
-            f"Pre-empt {comp_competitor} objection: highlight Mera.work's automatic attendance, timesheet and activity monitoring with zero manual reporting for managers."
+            f"Beat {comp_competitor} on automatic attendance and activity reports."
         )
     else:
         talking_points.append(
-            "Pre-empt adoption objection: show how Mera.work saves managers hours of manual attendance follow-up with automatic employee activity reports."
-        )
-    if merged.get("timeline"):
-        talking_points.append(
-            f"Anchor onboarding backward from their {merged['timeline']} target so sign-off stays on track."
-        )
-    elif amt_val and str(amt_val).isdigit():
-        talking_points.append(
-            f"Confirm commercial scope around INR {int(amt_val):,} and propose a quick pilot start date."
+            "Highlight automatic attendance and timesheets with zero manual follow-up."
         )
 
-    known_summary_bits = [
-        f"Account: {cust_display} ({comp_display}, {ind_display}).",
-        f"Deal is in {stage} stage with {conv_pct} (Tier {conv_tier}) conversion probability.",
+    summary_parts = [
+        f"{cust_display} ({comp_display}, {stage}) sits at {conv_pct} (Tier {conv_tier}).",
+        f"Best call window: {best_win}.",
     ]
-    if merged.get("decision_maker") is True:
-        known_summary_bits.append("Decision-maker alignment is confirmed.")
-    if merged.get("timeline"):
-        known_summary_bits.append(f"Target go-live timeline: {merged['timeline']}.")
     if has_comp:
-        known_summary_bits.append(f"Active competitor in play: {comp_competitor}.")
-    if merged.get("pain"):
-        known_summary_bits.append(f"Key pain noted: {merged['pain']}.")
-    known_summary_bits.append(f"Recommended call window: {best_win}.")
-    private_notes = " ".join(known_summary_bits[:5])
+        summary_parts[1] = f"Competing with {comp_competitor}; best window {best_win}."
+    elif merged.get("timeline"):
+        summary_parts[1] = f"Target go-live {merged['timeline']}; best window {best_win}."
+    private_notes = " ".join(summary_parts)
 
     first_name = cust_display.split()[0] if cust_display and not is_blank else "there"
     opening_line = (
-        f"Hi {first_name}, thanks for taking a few minutes — I put together a quick Mera.work walkthrough tailored for {comp_display}"
-        + (f" based on how {first_proof['company']} tracks attendance and productivity." if first_proof else ".")
+        f"Hi {first_name}, brought a quick Mera.work walkthrough for {comp_display}."
     )
+
+    clamped_tps = [clamp_text(tp, 140) for tp in talking_points if clamp_text(tp, 140)][:3]
+    clamped_next_q = clamp_text(next_q, 120) or None if next_q else None
+    clamped_opening = clamp_text(opening_line, 160) or None
 
     return {
         "slot_updates": slot_updates,
-        "reply": reply,
-        "next_question": next_q,
-        "talking_points": talking_points[:5],
-        "private_notes": private_notes,
-        "opening_line": opening_line,
+        "reply": crisp_reply(reply),
+        "next_question": clamped_next_q,
+        "talking_points": clamped_tps,
+        "private_notes": clamp_text(private_notes, 320),
+        "opening_line": clamped_opening,
     }
 
 

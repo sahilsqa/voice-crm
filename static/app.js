@@ -58,12 +58,20 @@
     coachBusy: false,
     coachOpenAccordion: null,
     coachSearchSeq: 0,
+    coachRenderedSessionId: null,
+    coachRenderedMsgCount: 0,
     coachVoice: {
       active: false,
       phase: "idle", // idle | listening | thinking | speaking
       stream: null,
       mediaRecorder: null,
       audioCtx: null,
+      analyser: null,
+      playbackAudioCtx: null,
+      playbackSource: null,
+      playbackAnalyser: null,
+      waveRafId: null,
+      waveFallback: false,
       vadTimerId: null,
       maxTimerId: null,
       resumeTimerId: null,
@@ -474,6 +482,8 @@
     stopCoachVoice();
     state.coachSession = null;
     state.coachOpenAccordion = null;
+    state.coachRenderedSessionId = null;
+    state.coachRenderedMsgCount = 0;
     el("coach-session-view").classList.add("hidden");
     el("coach-loading").classList.add("hidden");
     el("coach-picker-view").classList.remove("hidden");
@@ -669,39 +679,281 @@
     `;
   }
 
-  function renderCoachMessagesHtml(messages) {
-    return (messages || [])
-      .map(
-        (m) => `
-        <div class="chat-bubble ${m.role === "rep" ? "rep" : "coach"}">${escapeHtml(m.content)}</div>
-      `
-      )
+  function formatMessageTime(iso) {
+    const d = iso ? new Date(iso) : new Date();
+    const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+    const hh = String(valid.getHours()).padStart(2, "0");
+    const mm = String(valid.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  function prefersReducedMotion() {
+    return Boolean(
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
+  function scrollChatThreadToBottom(instant) {
+    const thread = el("coach-chat-thread");
+    if (!thread || !thread.lastElementChild) return;
+    const behavior = instant || prefersReducedMotion() ? "auto" : "smooth";
+    try {
+      thread.lastElementChild.scrollIntoView({ behavior, block: "nearest" });
+    } catch (_e) {
+      thread.lastElementChild.scrollIntoView();
+    }
+  }
+
+  function renderCoachMessagesHtml(messages, animateFromIndex) {
+    const list = messages || [];
+    const groups = [];
+    list.forEach((m, idx) => {
+      const role = m.role === "rep" ? "rep" : "coach";
+      const last = groups[groups.length - 1];
+      if (last && last.role === role) {
+        last.items.push({ msg: m, idx });
+      } else {
+        groups.push({ role, items: [{ msg: m, idx }] });
+      }
+    });
+
+    const groupsHtml = groups
+      .map((g) => {
+        const isRep = g.role === "rep";
+        const senderHtml = isRep
+          ? ""
+          : `<div class="chat-sender-row"><span class="coach-avatar-dot" aria-hidden="true"></span><span class="chat-sender-label">Coach</span></div>`;
+        const bubblesHtml = g.items
+          .map(({ msg, idx }) => {
+            const isNew = typeof animateFromIndex === "number" && idx >= animateFromIndex;
+            return `<div class="chat-bubble ${g.role}${isNew ? " bubble-enter" : ""}">${escapeHtml(msg.content)}</div>`;
+          })
+          .join("");
+        const lastMsg = g.items[g.items.length - 1].msg;
+        const tsHtml = `<div class="chat-timestamp">${escapeHtml(formatMessageTime(lastMsg.created_at))}</div>`;
+        return `<div class="chat-group ${g.role}">${senderHtml}${bubblesHtml}${tsHtml}</div>`;
+      })
       .join("");
+
+    const idleHintHtml =
+      list.length <= 1
+        ? `<div id="coach-idle-hint" class="chat-idle-hint">Tap the mic to talk, or type below</div>`
+        : "";
+
+    return groupsHtml + idleHintHtml;
+  }
+
+  function appendCoachThinkingBubble() {
+    const thread = el("coach-chat-thread");
+    if (!thread) return;
+    const hint = el("coach-idle-hint");
+    if (hint) hint.remove();
+    const existing = el("coach-typing-bubble");
+    if (existing) existing.remove();
+
+    const group = document.createElement("div");
+    group.id = "coach-typing-bubble";
+    group.className = "chat-group coach bubble-enter";
+    group.setAttribute("aria-label", "Coach is thinking");
+    group.innerHTML = `
+      <div class="chat-sender-row">
+        <span class="coach-avatar-dot" aria-hidden="true"></span>
+        <span class="chat-sender-label">Coach</span>
+      </div>
+      <div class="chat-bubble coach typing">
+        <span class="typing-dots" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+      </div>
+    `;
+    thread.appendChild(group);
+    scrollChatThreadToBottom();
+  }
+
+  function removeCoachThinkingBubble() {
+    const existing = el("coach-typing-bubble");
+    if (existing) existing.remove();
   }
 
   function voiceMicSvg() {
     return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>`;
   }
 
+  function voiceOrbMicSvg() {
+    return `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>`;
+  }
+
   function voiceStopSvg() {
     return `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg>`;
   }
 
+  function renderWaveformBarsHtml() {
+    let html = "";
+    for (let i = 0; i < 24; i += 1) {
+      html += `<span class="wave-bar"></span>`;
+    }
+    return html;
+  }
+
+  function stopWaveformLoop() {
+    const cv = state.coachVoice;
+    if (cv.waveRafId) {
+      cancelAnimationFrame(cv.waveRafId);
+      cv.waveRafId = null;
+    }
+    const wf = el("coach-voice-waveform");
+    if (wf) {
+      wf.classList.remove("is-fallback");
+      wf.querySelectorAll(".wave-bar").forEach((bar) => {
+        bar.style.transform = "scaleY(0.143)";
+      });
+    }
+  }
+
+  function startWaveformLoop() {
+    const cv = state.coachVoice;
+    if (cv.waveRafId) {
+      cancelAnimationFrame(cv.waveRafId);
+      cv.waveRafId = null;
+    }
+    if (!cv.active) return;
+
+    const reduced = prefersReducedMotion();
+    let floatBuf = null;
+    let byteBuf = null;
+    let freqBuf = null;
+    const BAR_COUNT = 24;
+    const MIN_SCALE = 4 / 28;
+
+    function tick(now) {
+      if (!cv.active) {
+        cv.waveRafId = null;
+        return;
+      }
+      const wf = el("coach-voice-waveform");
+      if (wf) {
+        const bars = wf.children;
+        const analyser = cv.analyser;
+
+        if (reduced) {
+          wf.classList.remove("is-fallback");
+          for (let i = 0; i < bars.length; i += 1) {
+            bars[i].style.transform = "scaleY(0.22)";
+          }
+        } else if (cv.phase === "thinking") {
+          wf.classList.remove("is-fallback");
+          const t = now * 0.004;
+          for (let i = 0; i < bars.length; i += 1) {
+            const centerDist = Math.abs((i - (BAR_COUNT - 1) / 2) / ((BAR_COUNT - 1) / 2));
+            const env = 1 - centerDist * 0.55;
+            const wave = 0.5 + 0.5 * Math.sin(t + i * 0.45);
+            const scale = MIN_SCALE + env * wave * 0.18;
+            bars[i].style.transform = `scaleY(${scale.toFixed(3)})`;
+          }
+        } else if (analyser) {
+          wf.classList.remove("is-fallback");
+          const fftSize = analyser.fftSize || 256;
+          if (!floatBuf || floatBuf.length !== fftSize) {
+            floatBuf = new Float32Array(fftSize);
+            byteBuf = new Uint8Array(fftSize);
+          }
+          const freqCount = analyser.frequencyBinCount || 128;
+          if (!freqBuf || freqBuf.length !== freqCount) {
+            freqBuf = new Uint8Array(freqCount);
+          }
+          const rms = computeAnalyserRms(analyser, floatBuf, byteBuf);
+          if (typeof analyser.getByteFrequencyData === "function") {
+            analyser.getByteFrequencyData(freqBuf);
+          }
+          const level = Math.min(1, rms * 6.5);
+          const t = now * 0.009;
+          for (let i = 0; i < bars.length; i += 1) {
+            const norm = (i - (BAR_COUNT - 1) / 2) / ((BAR_COUNT - 1) / 2);
+            const env = Math.max(0.25, 1 - norm * norm * 0.72);
+            const binIdx = Math.min(freqBuf.length - 1, Math.floor(((i + 1) / (BAR_COUNT + 2)) * Math.min(48, freqBuf.length)));
+            const freqVal = (freqBuf[binIdx] || 0) / 255;
+            const energy = Math.max(level * (0.72 + 0.28 * Math.sin(t + i * 0.7)), freqVal * 0.85);
+            const scale = Math.min(1, Math.max(MIN_SCALE, MIN_SCALE + env * energy * (1 - MIN_SCALE)));
+            bars[i].style.transform = `scaleY(${scale.toFixed(3)})`;
+          }
+        } else if (cv.waveFallback && (cv.phase === "listening" || cv.phase === "speaking")) {
+          wf.classList.add("is-fallback");
+        } else {
+          wf.classList.remove("is-fallback");
+          for (let i = 0; i < bars.length; i += 1) {
+            bars[i].style.transform = `scaleY(${MIN_SCALE.toFixed(3)})`;
+          }
+        }
+      }
+      cv.waveRafId = requestAnimationFrame(tick);
+    }
+
+    cv.waveRafId = requestAnimationFrame(tick);
+  }
+
+  function getSharedPlaybackAudioCtx() {
+    const cv = state.coachVoice;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!cv.playbackAudioCtx || cv.playbackAudioCtx.state === "closed") {
+      try {
+        cv.playbackAudioCtx = new AudioCtx();
+      } catch (_e) {
+        return null;
+      }
+    }
+    if (cv.playbackAudioCtx.state === "suspended" && typeof cv.playbackAudioCtx.resume === "function") {
+      cv.playbackAudioCtx.resume().catch(() => {});
+    }
+    return cv.playbackAudioCtx;
+  }
+
   function syncCoachVoiceUi() {
     const cv = state.coachVoice;
-    const strip = el("coach-voice-status");
+    const sheet = el("coach-voice-status");
     const statusText = el("coach-voice-status-text");
+    const hintText = el("coach-voice-hint");
     const voiceBtn = el("btn-coach-voice");
+    const orbBtn = el("btn-coach-voice-orb");
+    const sugBtn = el("btn-coach-suggestion");
+    const composerBar = el("coach-composer-bar");
 
-    if (strip) {
-      strip.classList.toggle("hidden", !cv.active);
-      strip.dataset.phase = cv.phase || "idle";
+    if (sheet) {
+      sheet.classList.toggle("is-open", Boolean(cv.active));
+      sheet.dataset.active = cv.active ? "true" : "false";
+      sheet.dataset.phase = cv.phase || "idle";
+      sheet.setAttribute("aria-hidden", cv.active ? "false" : "true");
+    }
+    if (sugBtn) {
+      sugBtn.classList.toggle("hidden", Boolean(cv.active));
+    }
+    if (composerBar) {
+      composerBar.classList.toggle("hidden", Boolean(cv.active));
     }
     if (statusText) {
       if (cv.phase === "listening") statusText.textContent = "Listening…";
       else if (cv.phase === "thinking") statusText.textContent = "Thinking…";
       else if (cv.phase === "speaking") statusText.textContent = "Speaking…";
       else statusText.textContent = "";
+    }
+    if (hintText) {
+      if (cv.phase === "listening") hintText.textContent = "Speak now";
+      else if (cv.phase === "thinking") hintText.textContent = "Working on your reply";
+      else if (cv.phase === "speaking") hintText.textContent = "Tap the orb to interrupt";
+      else hintText.textContent = "";
+    }
+    if (orbBtn) {
+      orbBtn.disabled = !cv.active || cv.phase === "thinking";
+      if (cv.phase === "speaking") {
+        orbBtn.setAttribute("aria-label", "Tap the orb to interrupt");
+        orbBtn.setAttribute("title", "Tap the orb to interrupt");
+      } else if (cv.phase === "listening") {
+        orbBtn.setAttribute("aria-label", "Stop listening and send");
+        orbBtn.setAttribute("title", "Stop listening and send");
+      } else {
+        orbBtn.setAttribute("aria-label", "Coach is thinking");
+        orbBtn.setAttribute("title", "Thinking…");
+      }
     }
     if (voiceBtn) {
       voiceBtn.classList.remove("is-listening", "is-thinking", "is-speaking");
@@ -730,6 +982,12 @@
         voiceBtn.setAttribute("title", "Interrupt and speak");
       }
     }
+
+    if (cv.active) {
+      startWaveformLoop();
+    } else {
+      stopWaveformLoop();
+    }
   }
 
   function cleanupCoachVoiceMedia() {
@@ -741,6 +999,9 @@
     if (cv.maxTimerId) {
       clearTimeout(cv.maxTimerId);
       cv.maxTimerId = null;
+    }
+    if (cv.analyser && cv.analyser !== cv.playbackAnalyser) {
+      cv.analyser = null;
     }
     if (cv.audioCtx) {
       try {
@@ -766,6 +1027,25 @@
       clearTimeout(cv.resumeTimerId);
       cv.resumeTimerId = null;
     }
+    if (cv.playbackSource) {
+      try {
+        cv.playbackSource.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      cv.playbackSource = null;
+    }
+    if (cv.playbackAnalyser) {
+      try {
+        cv.playbackAnalyser.disconnect();
+      } catch (_e) {
+        // ignore disconnect errors
+      }
+      if (cv.analyser === cv.playbackAnalyser) {
+        cv.analyser = null;
+      }
+      cv.playbackAnalyser = null;
+    }
     if (cv.audioEl) {
       try {
         cv.audioEl.onended = null;
@@ -784,6 +1064,7 @@
     cv.turnToken += 1;
     cv.active = false;
     cv.phase = "idle";
+    cv.waveFallback = false;
 
     if (cv.abortController) {
       try {
@@ -795,6 +1076,7 @@
     }
 
     stopCoachAudioPlayback();
+    removeCoachThinkingBubble();
 
     const rec = cv.mediaRecorder;
     cv.mediaRecorder = null;
@@ -809,6 +1091,7 @@
     }
 
     cleanupCoachVoiceMedia();
+    cv.analyser = null;
     syncCoachVoiceUi();
   }
 
@@ -910,8 +1193,9 @@
       await processCoachVoiceBlob(blob, token);
     };
 
-    // WebAudio AnalyserNode VAD: speech > 0.02, then silence < 0.02 for 1.2s, hard stop at 25s
+    // WebAudio AnalyserNode VAD: speech > 0.02, then silence < 0.02 for 800ms, hard stop at 25s
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    cv.waveFallback = true;
     if (AudioCtx) {
       try {
         const audioCtx = new AudioCtx();
@@ -920,11 +1204,13 @@
         const analyser = audioCtx.createAnalyser();
         analyser.fftSize = 2048;
         source.connect(analyser);
+        cv.analyser = analyser;
+        cv.waveFallback = false;
 
         const floatBuf = new Float32Array(analyser.fftSize);
         const byteBuf = new Uint8Array(analyser.fftSize);
         const VAD_THRESHOLD = 0.02;
-        const SILENCE_MS = 1200;
+        const SILENCE_MS = 800;
         let speechDetected = false;
         let silenceSince = null;
 
@@ -950,7 +1236,8 @@
           }
         }, 50);
       } catch (_e) {
-        // Proceed with manual stop / 25s hard stop if WebAudio cannot initialize
+        cv.analyser = null;
+        cv.waveFallback = true;
       }
     }
 
@@ -980,7 +1267,10 @@
     }
 
     cv.phase = "thinking";
+    cv.analyser = null;
+    cv.waveFallback = false;
     syncCoachVoiceUi();
+    appendCoachThinkingBubble();
 
     const fd = new FormData();
     fd.append("audio", blob, "note.webm");
@@ -1001,6 +1291,7 @@
       );
     } catch (err) {
       if (cv.abortController === controller) cv.abortController = null;
+      removeCoachThinkingBubble();
       if (err && err.name === "AbortError") return;
       if (token !== cv.turnToken || !cv.active) return;
       const msg = (err && err.message) || "Voice conversation failed.";
@@ -1021,6 +1312,7 @@
     if (cv.abortController === controller) cv.abortController = null;
     if (token !== cv.turnToken || !cv.active) return;
 
+    removeCoachThinkingBubble();
     if (res && res.session) {
       state.coachSession = res.session;
       renderCoachSession(res.session, { scrollLatest: true });
@@ -1033,25 +1325,45 @@
     }
 
     cv.phase = "speaking";
-    syncCoachVoiceUi();
-
     const mime = res.mime || "audio/mpeg";
     const audio = new Audio(`data:${mime};base64,${res.audio_b64}`);
     cv.audioEl = audio;
 
+    // Attach shared AudioContext analyser to animate waveform from live reply audio
+    const playbackCtx = getSharedPlaybackAudioCtx();
+    cv.waveFallback = true;
+    if (playbackCtx) {
+      try {
+        const src = playbackCtx.createMediaElementSource(audio);
+        const analyser = playbackCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        analyser.connect(playbackCtx.destination);
+        cv.playbackSource = src;
+        cv.playbackAnalyser = analyser;
+        cv.analyser = analyser;
+        cv.waveFallback = false;
+      } catch (_e) {
+        cv.analyser = null;
+        cv.waveFallback = true;
+      }
+    }
+
+    syncCoachVoiceUi();
+
     audio.onended = () => {
-      if (cv.audioEl === audio) cv.audioEl = null;
+      stopCoachAudioPlayback();
       if (!cv.active || token !== cv.turnToken) return;
       cv.resumeTimerId = setTimeout(() => {
         cv.resumeTimerId = null;
         if (cv.active && token === cv.turnToken) {
           startVoiceTurn();
         }
-      }, 300);
+      }, 200);
     };
 
     audio.onerror = () => {
-      if (cv.audioEl === audio) cv.audioEl = null;
+      stopCoachAudioPlayback();
       if (!cv.active || token !== cv.turnToken) return;
       showToast("Could not play voice reply.", true);
       stopCoachVoice();
@@ -1060,7 +1372,7 @@
     try {
       await audio.play();
     } catch (err) {
-      if (cv.audioEl === audio) cv.audioEl = null;
+      stopCoachAudioPlayback();
       if (!cv.active || token !== cv.turnToken) return;
       showToast((err && err.message) || "Audio playback blocked.", true);
       stopCoachVoice();
@@ -1097,7 +1409,13 @@
 
   function renderCoachSession(session, opts) {
     const keepFocus = opts && opts.keepFocus;
-    const scrollLatest = Boolean((opts && opts.scrollLatest) || keepFocus);
+    const isSameSession = state.coachRenderedSessionId === session.session_id;
+    const prevCount = isSameSession ? state.coachRenderedMsgCount : 0;
+    const msgs = session.messages || [];
+    const animateFrom = isSameSession ? prevCount : Math.max(0, msgs.length - 1);
+    state.coachRenderedSessionId = session.session_id;
+    state.coachRenderedMsgCount = msgs.length;
+
     el("coach-loading").classList.add("hidden");
     const view = el("coach-session-view");
     view.classList.remove("hidden");
@@ -1174,20 +1492,35 @@
 
         <div class="coach-chat-area">
           <div id="coach-chat-thread" class="chat-thread" aria-live="polite">
-            ${renderCoachMessagesHtml(session.messages)}
+            ${renderCoachMessagesHtml(msgs, animateFrom)}
           </div>
 
           <div class="composer-dock">
             <div class="composer-dock-inner">
               ${suggestionHtml}
-              <div id="coach-voice-status" class="coach-voice-status hidden" role="status" aria-live="polite">
-                <span class="coach-voice-status-left">
-                  <span class="voice-pulse-dot" aria-hidden="true"></span>
-                  <span id="coach-voice-status-text" class="coach-voice-status-text">Listening…</span>
-                </span>
-                <button id="btn-coach-voice-end" class="coach-voice-end-btn" type="button">End</button>
+              <div id="coach-voice-status" class="voice-sheet-wrap" data-phase="idle" data-active="false" aria-hidden="true">
+                <div class="voice-sheet-inner">
+                  <div class="voice-sheet-card" role="status" aria-live="polite">
+                    <button id="btn-coach-voice-end" class="coach-voice-end-btn voice-sheet-end" type="button">End</button>
+                    <div class="voice-sheet-body">
+                      <button id="btn-coach-voice-orb" class="voice-orb-btn" type="button" aria-label="Voice control">
+                        <span class="orb-ring orb-ring-1" aria-hidden="true"></span>
+                        <span class="orb-ring orb-ring-2" aria-hidden="true"></span>
+                        <span class="orb-conic" aria-hidden="true"></span>
+                        <span class="voice-orb-core" aria-hidden="true">${voiceOrbMicSvg()}</span>
+                      </button>
+                      <div id="coach-voice-waveform" class="voice-waveform" aria-hidden="true">
+                        ${renderWaveformBarsHtml()}
+                      </div>
+                      <div class="voice-state-block">
+                        <div id="coach-voice-status-text" class="voice-state-line">Listening…</div>
+                        <div id="coach-voice-hint" class="voice-state-hint">Speak now</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="composer-bar">
+              <div id="coach-composer-bar" class="composer-bar">
                 <button id="btn-coach-voice" class="composer-voice-btn" type="button" aria-label="Start voice conversation" title="Start voice conversation">
                   ${voiceMicSvg()}
                 </button>
@@ -1238,10 +1571,7 @@
       if (inp) inp.focus({ preventScroll: true });
     }
 
-    const thread = el("coach-chat-thread");
-    if (thread && thread.lastElementChild && scrollLatest) {
-      thread.lastElementChild.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
+    scrollChatThreadToBottom(!isSameSession);
   }
 
   function bindCoachSessionEvents() {
@@ -1296,6 +1626,11 @@
       voiceBtn.addEventListener("click", handleCoachVoiceButtonClick);
     }
 
+    const voiceOrbBtn = el("btn-coach-voice-orb");
+    if (voiceOrbBtn) {
+      voiceOrbBtn.addEventListener("click", handleCoachVoiceButtonClick);
+    }
+
     const voiceEndBtn = el("btn-coach-voice-end");
     if (voiceEndBtn) {
       voiceEndBtn.addEventListener("click", stopCoachVoice);
@@ -1333,18 +1668,22 @@
 
     // Optimistic append without jumping layout
     if (thread) {
-      const repBubble = document.createElement("div");
-      repBubble.className = "chat-bubble rep";
-      repBubble.textContent = message;
-      thread.appendChild(repBubble);
+      const idleHint = el("coach-idle-hint");
+      if (idleHint) idleHint.remove();
 
-      const typingBubble = document.createElement("div");
-      typingBubble.id = "coach-typing-bubble";
-      typingBubble.className = "chat-bubble coach typing";
-      typingBubble.setAttribute("aria-label", "Coach is typing");
-      typingBubble.innerHTML = `<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>`;
-      thread.appendChild(typingBubble);
-      typingBubble.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const repGroup = document.createElement("div");
+      repGroup.className = "chat-group rep";
+      const repBubble = document.createElement("div");
+      repBubble.className = "chat-bubble rep bubble-enter";
+      repBubble.textContent = message;
+      const repTs = document.createElement("div");
+      repTs.className = "chat-timestamp";
+      repTs.textContent = formatMessageTime();
+      repGroup.appendChild(repBubble);
+      repGroup.appendChild(repTs);
+      thread.appendChild(repGroup);
+
+      appendCoachThinkingBubble();
     }
 
     try {

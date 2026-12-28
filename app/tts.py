@@ -18,7 +18,7 @@ from app.config import (
 logger = logging.getLogger("groundvoice.tts")
 
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
-MAX_TTS_CHARS = 1500
+MAX_TTS_CHARS = 600
 
 
 class TTSUnavailableError(Exception):
