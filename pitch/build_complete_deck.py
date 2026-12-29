@@ -411,7 +411,7 @@ def slide_01_cover(prs: Presentation):
         Inches(3.72),
         Inches(8.6),
         Inches(0.85),
-        "Talk for 30 seconds after any customer meeting — GroundVoice matches the account, extracts deal stage, INR value, tasks & meetings, scores conversion likelihood with ML, coaches before the next call, and syncs live to CRM on one tap.",
+        "Talk for 30 seconds after any customer meeting — GroundVoice matches the account, extracts deal stage, INR value, tasks & meetings, scores conversion likelihood with ML, coaches before the next call, and auto-syncs live to CRM.",
         size=13,
         color=DARK_MUTED,
         spacing=1.3,
@@ -419,7 +419,7 @@ def slide_01_cover(prs: Presentation):
 
     # 3 bottom stat cards
     stats = [
-        ("30 sec", "Voice-to-CRM Log", "Replaces ~4 min of manual form entry per meeting"),
+        ("30 sec", "AI Agent Call", "Auto-synced to CRM — replaces ~4 min of form entry"),
         ("0.81 AUC", "ML Win Scoring", "scikit-learn GBDT with top-3 drivers & peer proof"),
         ("< 500 ms", "Real-Time Voice", "Noise-gated Saaras v4 WS STT + Bulbul v4 Flash TTS"),
     ]
@@ -479,7 +479,7 @@ def slide_02_problem(prs: Presentation):
     # Right: GroundVoice shift card
     add_card(s, Inches(6.95), Inches(2.05), Inches(5.73), Inches(4.65), fill=WHITE, line=LINE, accent_bar=ACCENT)
     add_pill(s, Inches(7.22), Inches(2.28), "WITH GROUNDVOICE", fill=ACCENT_SOFT, fg=ACCENT, size=9.5)
-    add_text(s, Inches(7.22), Inches(2.68), Inches(5.2), Inches(0.4), "Talk, confirm, and move to the next deal", size=16, bold=True)
+    add_text(s, Inches(7.22), Inches(2.68), Inches(5.2), Inches(0.4), "Talk, auto-sync, and move to the next deal", size=16, bold=True)
     add_bullets(
         s,
         Inches(7.22),
@@ -488,8 +488,8 @@ def slide_02_problem(prs: Presentation):
         Inches(2.1),
         [
             ("Zero manual forms:", "Just talk to the voice agent about an existing or new client — it extracts every CRM field automatically."),
-            ("Safe human-in-the-loop:", "Nothing mutates CRM until the rep reviews the structured card and taps Confirm & write."),
-            ("Hands-free pre-call Coach:", "Identifies exact discovery gaps, cites Mera.work peers in the same industry, and scores live win odds."),
+            ("Idempotent auto-sync:", "Updates customer, deal, structured note & task in place via synced_state — no duplicate records."),
+            ("Hands-free AI Agent:", "Identifies exact discovery gaps, cites Mera.work peers in the same industry, and scores live win odds."),
         ],
         size=11.5,
         dot_color=ACCENT,
@@ -518,40 +518,35 @@ def slide_03_product_overview(prs: Presentation):
         s,
         "02",
         "What GroundVoice Is",
-        "Five focused workspaces engineered around voice",
+        "Four focused workspaces engineered around voice",
         "A lightweight, mobile-first web app (zero build step, zero external CDNs) connecting voice interactions directly to CRM state.",
     )
 
     tabs = [
         ("01", "Home", "Numbers & Voice Hub", ACCENT, ACCENT_SOFT, [
             "4 KPI numbers: Meetings, Due, Pipeline, CRM Synced",
-            "One-tap Start Voice Log for existing or new clients",
+            "One-tap Start AI Agent for existing or new clients",
             "Single-line Meetings (All/Due/Upcoming) & Alerts",
         ]),
-        ("02", "Coach", "Hands-Free Call Prep", BLUE, BLUE_SOFT, [
+        ("02", "AI Agent", "Hands-Free Call Prep", BLUE, BLUE_SOFT, [
             "Live voice call UI (132px emerald orb + waveform)",
-            "Tracks 11 deal slots; dedupes questions & auto-syncs",
+            "Tracks 11 slots + question dedupe & auto CRM sync",
             "Same-industry Mera.work proof + IST call windows",
         ]),
-        ("03", "Log", "30s Voice-to-CRM", ACCENT, ACCENT_SOFT, [
-            "Sarvam Saaras v4 / Whisper / Web Speech capture",
-            "Fuzzy account matching & disambiguation picker",
-            "Drafts stage, INR, tasks & meetings before confirm",
-        ]),
-        ("04", "Pipeline", "ML-Ranked Deals", AMBER, AMBER_SOFT, [
+        ("03", "Pipeline", "ML-Ranked Deals", AMBER, AMBER_SOFT, [
             "Deals sorted by GBDT conversion probability",
             "Hot / Warm / Cold segmentation + top-3 drivers",
-            "One-tap Re-score, Prep Call, or Log Note",
+            "One-tap Re-score, Talk to AI Agent, or Open in MeraCRM",
         ]),
-        ("05", "MeraCRM", "Live Sample CRM", INK, SOFT, [
-            "Voice Captures audit: raw transcript → CRM fields",
+        ("04", "MeraCRM", "Live Sample CRM", INK, SOFT, [
+            "AI Captures audit: raw transcript → CRM fields",
             "Searchable Contacts, Deals, Meetings & Tasks",
             "Interactive task checkboxes synced with Home",
         ]),
     ]
 
-    card_w = Inches(2.28)
-    gap = Inches(0.16)
+    card_w = Inches(2.85)
+    gap = Inches(0.21)
     start_x = Inches(0.65)
     y = Inches(2.05)
     card_h = Inches(4.65)
@@ -559,11 +554,11 @@ def slide_03_product_overview(prs: Presentation):
     for i, (num, name, sub, col, soft_col, pts) in enumerate(tabs):
         cx = start_x + i * (card_w + gap)
         add_card(s, cx, y, card_w, card_h, fill=WHITE, line=LINE, accent_bar=col)
-        add_pill(s, cx + Inches(0.18), y + Inches(0.24), f"TAB {num}", fill=soft_col, fg=col, size=8.5, h_in=0.24, min_w_in=0.62)
-        add_text(s, cx + Inches(0.18), y + Inches(0.58), card_w - Inches(0.36), Inches(0.35), name, size=17, bold=True)
-        add_text(s, cx + Inches(0.18), y + Inches(0.94), card_w - Inches(0.36), Inches(0.28), sub, size=10.5, color=col, bold=True)
-        add_rect(s, cx + Inches(0.18), y + Inches(1.30), card_w - Inches(0.36), Inches(0.015), fill=LINE)
-        add_bullets(s, cx + Inches(0.18), y + Inches(1.48), card_w - Inches(0.36), Inches(2.95), pts, size=10.2, dot_color=col, gap=10)
+        add_pill(s, cx + Inches(0.20), y + Inches(0.24), f"TAB {num}", fill=soft_col, fg=col, size=8.5, h_in=0.24, min_w_in=0.62)
+        add_text(s, cx + Inches(0.20), y + Inches(0.58), card_w - Inches(0.40), Inches(0.35), name, size=17.5, bold=True)
+        add_text(s, cx + Inches(0.20), y + Inches(0.94), card_w - Inches(0.40), Inches(0.28), sub, size=10.8, color=col, bold=True)
+        add_rect(s, cx + Inches(0.20), y + Inches(1.30), card_w - Inches(0.40), Inches(0.015), fill=LINE)
+        add_bullets(s, cx + Inches(0.20), y + Inches(1.48), card_w - Inches(0.40), Inches(2.95), pts, size=10.5, dot_color=col, gap=11)
 
     add_footer(s, 3)
 
@@ -580,13 +575,13 @@ def slide_04_salesperson_workflow(prs: Presentation):
 
     steps = [
         ("09:00 AM", "1. Glance at Home", "Numbers & Alerts", ACCENT,
-         "See weekly meeting count, overdue tasks, and unlogged calls in 5 seconds. Zero form clutter — tap Prep or Log straight from any row."),
-        ("10:30 AM", "2. Pre-Call Voice Coach", "90-Second Prep", BLUE,
-         "Talk hands-free in the car. Coach checks CRM history, asks the #1 missing gap (e.g. decision-maker), cites a won manufacturing peer, and recommends an IST slot."),
-        ("11:15 AM", "3. Post-Meeting Voice Log", "30-Second Debrief", AMBER,
-         "Speak naturally: 'Met Rakesh at Acme Traders, wants ₹15,000 annual plan by Thursday, Competitor X involved.' AI structures stage, INR, note, task & next call."),
-        ("11:16 AM", "4. Confirm & Live Sync", "Instant MeraCRM Update", ACCENT,
-         "Tap Confirm & write. Atomic transaction updates contacts, deals, notes, tasks & events, re-scores ML win odds, and updates Home KPIs immediately."),
+         "See weekly meeting count, overdue tasks, and unlogged calls in 5 seconds. Zero form clutter — tap Prep, Debrief, or AI straight from any row."),
+        ("10:30 AM", "2. Pre-Call AI Agent", "90-Second Prep", BLUE,
+         "Talk hands-free in the car. AI Agent checks CRM history, asks the #1 missing gap (e.g. decision-maker), cites a won manufacturing peer, and recommends an IST slot."),
+        ("11:15 AM", "3. Post-Call AI Agent Debrief", "30-Second Voice Debrief", AMBER,
+         "Talk naturally to the AI Agent about the meeting. It captures decision maker (by name), budget, timeline, competitor, employees, pain & next step."),
+        ("11:16 AM", "4. Auto-Sync to MeraCRM", "Instant Idempotent Sync", ACCENT,
+         "No manual confirm — slot changes auto-sync in place via synced_state. Note, deal, task, ML score & Home KPIs update immediately (and on call end)."),
     ]
 
     bw = Inches(2.75)
@@ -597,9 +592,9 @@ def slide_04_salesperson_workflow(prs: Presentation):
         bx = sx + i * Inches(3.10)
         add_card(s, bx, y, bw, bh, fill=WHITE, line=LINE, accent_bar=col)
         add_pill(s, bx + Inches(0.20), y + Inches(0.24), tm, fill=SOFT, fg=INK, size=9, h_in=0.25)
-        add_text(s, bx + Inches(0.20), y + Inches(0.62), bw - Inches(0.40), Inches(0.55), title, size=14.5, bold=True, spacing=1.1)
+        add_text(s, bx + Inches(0.20), y + Inches(0.62), bw - Inches(0.40), Inches(0.55), title, size=14.0, bold=True, spacing=1.1)
         add_text(s, bx + Inches(0.20), y + Inches(1.20), bw - Inches(0.40), Inches(0.26), tag, size=10.5, color=col, bold=True)
-        add_text(s, bx + Inches(0.20), y + Inches(1.56), bw - Inches(0.40), Inches(1.55), desc, size=10.3, color=MUTED, spacing=1.22)
+        add_text(s, bx + Inches(0.20), y + Inches(1.56), bw - Inches(0.40), Inches(1.55), desc, size=10.2, color=MUTED, spacing=1.22)
         if i < 3:
             add_arrow_right(s, bx + bw + Inches(0.04), y + Inches(1.48), Inches(0.26), Inches(0.22), color=ACCENT)
 
@@ -614,7 +609,7 @@ def slide_04_salesperson_workflow(prs: Presentation):
         Inches(0.72),
         [
             ("“Met Vikram Rao at Nova Solar Systems — interested in ₹48,000 annual plan, send proposal Friday.”", {"size": 11.2, "color": WHITE, "bold": True}),
-            ("→ Auto-creates Prospect (Nova Solar)  ·  Deal (proposal, INR 48,000)  ·  CRM Note  ·  Task (due Fri)  ·  ML Score (Tier A)", {"size": 10.2, "color": ACCENT_BRIGHT}),
+            ("→ Auto-synced via AI Agent: Prospect (Nova Solar)  ·  Deal (proposal, ₹48,000)  ·  Note  ·  Task (Fri)  ·  ML Score (Tier A)", {"size": 10.0, "color": ACCENT_BRIGHT}),
         ],
         spacing=1.25,
         space_after=4,
@@ -636,7 +631,7 @@ def slide_05_sales_impact(prs: Presentation):
     # Before/After comparison table
     rows = [
         ["Sales Activity", "Traditional CRM", "With GroundVoice", "Impact"],
-        ["Post-meeting CRM logging", "4–5 min typing on mobile; often skipped", "30 sec voice note + 1-tap Confirm", "~85% time saved / call"],
+        ["Post-meeting CRM logging", "4–5 min typing on mobile; often skipped", "Talk to the AI Agent for ~30 s → auto-synced deal, note & task", "~85% time saved / call"],
         ["New prospect onboarding", "10+ manual fields in multiple screens", "Mention name & company while talking", "Zero form friction"],
         ["Pre-call qualification", "Ad-hoc memory; missed budget/DM", "11-slot discovery tracker + question dedupe", "Fewer stalled deals"],
         ["Objection & proof prep", "Digging through PDFs & chat threads", "Auto-matched same-industry Mera.work peers", "Sharper pitches on-site"],
@@ -657,7 +652,7 @@ def slide_05_sales_impact(prs: Presentation):
 
     # Bottom 3 pillars
     pillars = [
-        ("Rep Adoption First", "Designed for 390px mobile screens & 1280px desktop. No login friction or form fatigue — reps confirm drafts in 1 tap."),
+        ("Rep Adoption First", "Designed for 390px mobile screens & 1280px desktop. No login friction or form fatigue — AI Agent auto-syncs hands-free."),
         ("Explainable Coaching", "Every win score explains why (top 3 positive/negative drivers) and updates live (▲ / ▼) as reps uncover facts."),
         ("Manager Visibility", "MeraCRM captures exact spoken context alongside stage changes, INR values, competitors, tasks, and booked meetings."),
     ]
@@ -685,7 +680,7 @@ def slide_06_architecture(prs: Presentation):
     add_pill(s, Inches(0.85), Inches(2.14), "CLIENT LAYER", fill=ACCENT_SOFT, fg=ACCENT, size=8.5, h_in=0.24)
     add_text(s, Inches(0.85), Inches(2.44), Inches(2.4), Inches(0.50), "Vanilla HTML/CSS/JS SPA\nstatic/index.html · app.js", size=10.5, bold=True)
     client_boxes = [
-        ("5-Tab Responsive UI", "Home · Coach · Log · Pipeline · CRM"),
+        ("4-Tab Responsive UI", "Home · AI Agent · Pipeline · CRM"),
         ("AudioWorklet Mic", "16 kHz mono Int16 PCM (~160 ms)"),
         ("WebAudio Visualizer", "28-bar AnalyserNode + 132px Orb"),
         ("Fallback Dictation", "MediaRecorder + Web Speech API"),
@@ -869,27 +864,27 @@ def slide_08_extraction_and_safety(prs: Presentation):
         gap=6,
     )
 
-    # Right card: Auto CRM sync + Confirm-before-write transaction flow
+    # Right card: AI Agent auto-sync commit path
     add_card(s, Inches(6.80), Inches(2.05), Inches(5.88), Inches(4.65), fill=WHITE, line=LINE, accent_bar=AMBER)
-    add_pill(s, Inches(7.05), Inches(2.25), "SYNC_TO_CRM & APP/CRM.PY — ACID WRITES", fill=AMBER_SOFT, fg=AMBER, size=8.5, h_in=0.24)
-    add_text(s, Inches(7.05), Inches(2.58), Inches(5.38), Inches(0.32), "Auto CRM Sync & Transactional Plan Safety", size=14.5, bold=True)
+    add_pill(s, Inches(7.05), Inches(2.25), "SYNC_TO_CRM & APP/COACH.PY — ACID WRITES", fill=AMBER_SOFT, fg=AMBER, size=8.5, h_in=0.24)
+    add_text(s, Inches(7.05), Inches(2.58), Inches(5.38), Inches(0.32), "AI Agent Auto-Sync & Safe CRM Commits", size=14.5, bold=True)
 
     tx_steps = [
         (
-            "1 · Full Structured Auto CRM Sync",
-            "Writes structured note (decision maker, role, industry, employees, budget, timeline, competitor, pain, next step, private notes), customer title/industry/employees & deal + task on brief_complete and new details.",
+            "1 · Echo Guard, Clean Transcript & Dedupe",
+            "Drops rep turns echoing coach TTS (≥85% overlap); clean_transcript() strips fillers & stutters; asked_slots skips unanswered slots after 2 asks.",
         ),
         (
-            "2 · Idempotent synced_state Upserts",
-            "Persists synced_state (note_id, activity_id, deal_id, slots) so automatic or manual re-syncs update the same note and open task in place without duplicates.",
+            "2 · Account Link & Prospect Fallback",
+            "Fuzzy-matches existing CRM accounts or auto-creates a new prospect & deal (falling back to a prospect record even when no company is named yet).",
         ),
         (
-            "3 · Log Tab Pending Plan Review",
-            "POST /api/note & /api/voice stage a Pydantic-validated draft in plans (status='pending') with disambiguation picker before mutating CRM tables.",
+            "3 · Full Structured Auto CRM Sync",
+            "sync_to_crm() writes structured note (DM, role, budget, timeline, competitor, employees, pain, next step), deal, task & GBDT score on slot changes or call end.",
         ),
         (
-            "4 · Atomic Confirm & Receipt",
-            "POST /api/plans/{id}/confirm commits customers, deals, notes, tasks, meetings & GBDT score in one SQLite transaction (already=True on retry).",
+            "4 · Idempotent synced_state Upserts",
+            "Persists synced_state (note_id, activity_id, deal_id, slots) in ACID SQLite transactions so automatic or manual re-syncs update the same note & task in place.",
         ),
     ]
     for i, (tt, tb) in enumerate(tx_steps):
@@ -1002,7 +997,7 @@ def slide_10_data_and_apis(prs: Presentation):
         ["Method & Route", "Purpose"],
         ["GET /api/dashboard", "Salesperson Home KPIs, weekly meetings & actionable alerts"],
         ["GET /api/crm/overview", "Sample MeraCRM: voice captures, contacts, deals, tasks, events"],
-        ["POST /api/note & /api/voice", "Text or audio (clean_transcript) → AI plan draft + ML score"],
+        ["POST /api/note & /api/voice", "Note/voice capture (clean_transcript) → AI plan draft + ML score"],
         ["POST /api/plans/{id}/confirm", "Atomic CRM write (idempotent receipt) or /cancel"],
         ["WS /ws/stt", "16 kHz PCM16 NoiseGate + TurnAggregator → Sarvam Realtime STT"],
         ["POST /api/coach/*", "start, reply (auto-sync), voice, schedule, save-note"],
@@ -1047,7 +1042,7 @@ def slide_11_cloud_security_qa(prs: Presentation):
             [
                 ("Strict Secret Isolation:", ".env* excluded in .gitignore and .gcloudignore; API keys are never logged or returned by /api/health."),
                 ("Secret Manager & Env Ready:", "SARVAM_API_KEY, FALLBACK_API_KEY & APOLLO_API_KEY mount via Secret Manager or Docker env."),
-                ("Safe & Idempotent Writes:", "Log tab requires explicit Confirm & write; Coach auto-sync updates in place via synced_state."),
+                ("Safe & Idempotent Writes:", "Coach auto-sync updates in place via synced_state (idempotent — no duplicate notes/tasks)."),
                 ("Sanitized & Validated:", "Pydantic v2 validates payloads; clean_transcript() strips fillers before parameterized SQL writes."),
             ],
         ),
@@ -1085,7 +1080,7 @@ def slide_12_economics_roadmap(prs: Presentation):
         "11",
         "Economics, Roadmap & Live Demo",
         "Built to scale affordably across India's B2B field sales teams",
-        "Sub-₹2 per voice-logged call with core voice & smart-coach milestones shipped and enterprise connectors next.",
+        "Sub-₹2 per AI-agent call with core voice & smart-coach milestones shipped and enterprise connectors next.",
         on_dark=True,
     )
 
@@ -1123,7 +1118,7 @@ def slide_12_economics_roadmap(prs: Presentation):
         Inches(6.27),
         Inches(11.4),
         Inches(0.30),
-        "Home KPIs → Coach Live Voice Call (or Log Tab demo note) → Auto-synced customer, deal, structured note & task in MeraCRM.",
+        "Home KPIs → AI Agent Live Voice Call → Auto-synced customer, deal, structured note & task in MeraCRM.",
         size=10.3,
         color=ACCENT_SOFT,
     )
