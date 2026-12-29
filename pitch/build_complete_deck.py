@@ -39,6 +39,7 @@ BLUE_SOFT = RGBColor(0xEB, 0xF2, 0xFE)
 FONT = "DejaVu Sans"
 W, H = Inches(13.333), Inches(7.5)
 LIVE_URL = "https://groundvoice-420588449205.asia-southeast1.run.app"
+VPS_URL = "https://voice.147.224.212.127.nip.io"
 
 
 def blank_slide(prs: Presentation, bg_color: RGBColor = BG):
@@ -320,28 +321,42 @@ def add_table(slide, x, y, w, h, rows, col_widths=None, header_fill=INK, size=9.
     return gt
 
 
-def add_flow_box(slide, x, y, w, h, title, sub, fill=WHITE, line=LINE, title_color=INK, sub_color=MUTED):
+def add_flow_box(
+    slide,
+    x,
+    y,
+    w,
+    h,
+    title,
+    sub,
+    fill=WHITE,
+    line=LINE,
+    title_color=INK,
+    sub_color=MUTED,
+    title_size=11.5,
+    sub_size=9.5,
+):
     add_rect(slide, x, y, w, h, fill=fill, line=line, line_w=1.1, shape=MSO_SHAPE.ROUNDED_RECTANGLE, radius=0.08)
     add_text(
         slide,
-        x + Inches(0.10),
+        x + Inches(0.08),
         y + Inches(0.10),
-        w - Inches(0.20),
+        w - Inches(0.16),
         Inches(0.32),
         title,
-        size=11.5,
+        size=title_size,
         color=title_color,
         bold=True,
         align=PP_ALIGN.CENTER,
     )
     add_text(
         slide,
-        x + Inches(0.10),
+        x + Inches(0.08),
         y + Inches(0.42),
-        w - Inches(0.20),
+        w - Inches(0.16),
         h - Inches(0.50),
         sub,
-        size=9.5,
+        size=sub_size,
         color=sub_color,
         align=PP_ALIGN.CENTER,
         spacing=1.15,
@@ -406,7 +421,7 @@ def slide_01_cover(prs: Presentation):
     stats = [
         ("30 sec", "Voice-to-CRM Log", "Replaces ~4 min of manual form entry per meeting"),
         ("0.81 AUC", "ML Win Scoring", "scikit-learn GBDT with top-3 drivers & peer proof"),
-        ("< 500 ms", "Real-Time Voice", "Sarvam Saaras v4 WS STT + Bulbul v4 Flash TTS"),
+        ("< 500 ms", "Real-Time Voice", "Noise-gated Saaras v4 WS STT + Bulbul v4 Flash TTS"),
     ]
     for i, (num, lbl, desc) in enumerate(stats):
         cx = Inches(0.85 + i * 3.92)
@@ -422,10 +437,10 @@ def slide_01_cover(prs: Presentation):
         s,
         Inches(0.85),
         Inches(6.82),
-        Inches(11.6),
+        Inches(11.8),
         Inches(0.32),
-        f"Live Deployment:  {LIVE_URL}   ·   FastAPI · SQLite WAL · scikit-learn · Sarvam AI · Google Cloud Run",
-        size=9.5,
+        f"Live:  {LIVE_URL}   ·   {VPS_URL}   ·   FastAPI · SQLite WAL · scikit-learn · Sarvam AI",
+        size=9.2,
         color=DARK_MUTED,
     )
 
@@ -484,7 +499,7 @@ def slide_02_problem(prs: Presentation):
     # Metric callout row inside right card
     mini = [
         ("~85%", "Less CRM typing"),
-        ("6 Slots", "Auto-tracked gaps"),
+        ("11 Slots", "Auto-tracked facts"),
         ("0 Forms", "Voice-first UX"),
     ]
     for i, (m_val, m_lbl) in enumerate(mini):
@@ -515,7 +530,7 @@ def slide_03_product_overview(prs: Presentation):
         ]),
         ("02", "Coach", "Hands-Free Call Prep", BLUE, BLUE_SOFT, [
             "Live voice call UI (132px emerald orb + waveform)",
-            "Tracks 6 discovery slots; asks 1 gap at a time",
+            "Tracks 11 deal slots; dedupes questions & auto-syncs",
             "Same-industry Mera.work proof + IST call windows",
         ]),
         ("03", "Log", "30s Voice-to-CRM", ACCENT, ACCENT_SOFT, [
@@ -623,7 +638,7 @@ def slide_05_sales_impact(prs: Presentation):
         ["Sales Activity", "Traditional CRM", "With GroundVoice", "Impact"],
         ["Post-meeting CRM logging", "4–5 min typing on mobile; often skipped", "30 sec voice note + 1-tap Confirm", "~85% time saved / call"],
         ["New prospect onboarding", "10+ manual fields in multiple screens", "Mention name & company while talking", "Zero form friction"],
-        ["Pre-call qualification", "Ad-hoc memory; missed budget/DM", "6-slot discovery checklist + 1 gap at a time", "Fewer stalled deals"],
+        ["Pre-call qualification", "Ad-hoc memory; missed budget/DM", "11-slot discovery tracker + question dedupe", "Fewer stalled deals"],
         ["Objection & proof prep", "Digging through PDFs & chat threads", "Auto-matched same-industry Mera.work peers", "Sharper pitches on-site"],
         ["Deal prioritization", "Gut feel or static stage sorting", "Live GBDT probability (Hot/Warm/Cold) + drivers", "Focus on winnable deals"],
         ["CRM auditability", "Sparse one-liners, missing next steps", "Raw transcript + structured fields in MeraCRM", "100% clean CRM hygiene"],
@@ -684,8 +699,8 @@ def slide_06_architecture(prs: Presentation):
     add_text(s, Inches(0.85), Inches(3.66), Inches(2.4), Inches(0.65), "FastAPI + Uvicorn\nPython 3.12+ / 3.13\napp/main.py (REST + WS)", size=10.5, bold=True)
     api_boxes = [
         ("planner.py", "Transcript → Pydantic Plan\nFuzzy match + enrich + ML"),
-        ("coach.py", "6-slot discovery state\nCrisp reply + proof + IST"),
-        ("live_stt.py & tts.py", "WS /ws/stt Sarvam relay\nSentence-streamed MP3"),
+        ("coach.py", "11-slot coach + auto-sync\nHuman tone + proof + IST"),
+        ("live_stt.py & tts.py", "WS /ws/stt NoiseGate relay\nSentence-streamed MP3"),
         ("crm.py & prep.py", "Atomic plan commits\nDashboard + MeraCRM API"),
     ]
     for i, (t, sub) in enumerate(api_boxes):
@@ -730,53 +745,84 @@ def slide_07_voice_pipeline(prs: Presentation):
         s,
         "06",
         "Real-Time Voice AI Pipeline",
-        "Low-latency Indian-English voice with natural turn-taking",
-        "Engineered in app/live_stt.py, app/stt.py, app/tts.py & static/app.js so reps can talk freely without awkward interruptions.",
+        "Noise-robust Indian-English voice with 250 ms smart turn flush",
+        "Engineered in app/live_stt.py, app/coach.py, app/llm.py & static/app.js so room noise, fillers, and echo never stall or pollute calls.",
     )
 
     # Top horizontal pipeline diagram
     stages = [
-        ("1. Mic Capture", "16 kHz mono Int16 PCM\nAudioWorklet (~160 ms)", SOFT, INK),
-        ("2. WS Bridge", "WS /ws/stt → AsyncSarvamAI\nSaaras v4 (stream=fast)", BLUE_SOFT, BLUE),
-        ("3. Turn Merge", "450 ms VAD endpointing\n1500 ms debounce buffer", AMBER_SOFT, AMBER),
-        ("4. Coach Turn", "Slot extract + GBDT score\nCrisp reply ≤ 30 words", ACCENT_SOFT, ACCENT),
-        ("5. Stream TTS", "Sentence-split MP3 stream\nBulbul v4 Flash + preload", ACCENT_SOFT, ACCENT),
+        ("1. Mic Capture", "16 kHz mono Int16 PCM\nAudioWorklet (160 ms)", SOFT, INK, 11.2),
+        ("2. NoiseGate + WS", "Adaptive dBFS PCM gate\nSaaras v4 (endpointing=vad)", BLUE_SOFT, BLUE, 10.8),
+        ("3. Smart Turn Aggregator", "250 ms fast / 900 ms merge\n2.2 s max hold · new-words defer", AMBER_SOFT, AMBER, 9.7),
+        ("4. Echo & Clean Turn", "≥85% TTS echo guard\nclean_transcript + 11 slots", ACCENT_SOFT, ACCENT, 10.5),
+        ("5. Stream TTS", "Sentence-split MP3 stream\nBulbul v4 Flash + preload", ACCENT_SOFT, ACCENT, 11.2),
     ]
-    for i, (st, ssub, sf, sc) in enumerate(stages):
+    for i, (st, ssub, sf, sc, tsz) in enumerate(stages):
         sx = Inches(0.65 + i * 2.46)
-        add_flow_box(s, sx, Inches(2.05), Inches(2.18), Inches(1.08), st, ssub, fill=sf, line=LINE, title_color=sc)
+        add_flow_box(s, sx, Inches(2.02), Inches(2.18), Inches(1.08), st, ssub, fill=sf, line=LINE, title_color=sc, title_size=tsz, sub_size=9.1)
         if i < 4:
-            add_arrow_right(s, sx + Inches(2.21), Inches(2.49), Inches(0.22), Inches(0.18), color=ACCENT)
+            add_arrow_right(s, sx + Inches(2.21), Inches(2.46), Inches(0.22), Inches(0.18), color=ACCENT)
 
     # Bottom 2 engineering deep-dive cards
-    add_card(s, Inches(0.65), Inches(3.36), Inches(5.88), Inches(3.34), fill=WHITE, line=LINE, accent_bar=ACCENT)
-    add_text(s, Inches(0.90), Inches(3.55), Inches(5.38), Inches(0.30), "Natural Conversational Engineering", size=14, bold=True)
+    add_card(s, Inches(0.65), Inches(3.26), Inches(5.98), Inches(3.46), fill=WHITE, line=LINE, accent_bar=ACCENT)
+    add_text(s, Inches(0.88), Inches(3.44), Inches(5.52), Inches(0.28), "Smart Turn Aggregator, VAD & Server NoiseGate", size=13.5, bold=True)
     add_bullets(
         s,
-        Inches(0.90),
-        Inches(3.92),
-        Inches(5.38),
-        Inches(2.65),
+        Inches(0.88),
+        Inches(3.78),
+        Inches(5.52),
+        Inches(2.84),
         [
-            ("Turn-Merge Window (TURN_MERGE_MS=1500):", "Holds consecutive transcript.final chunks during pauses so multi-clause thoughts merge into 1 turn."),
-            ("Mid-Briefing Ack-Only (_is_continuing):", "Detects unfinished fragments (<6 words or trailing 'and'/'so') — extracts slots silently with a ≤40 char ack and no TTS."),
-            ("Smart Barge-In Guard:", "While Coach speaks, speech_start only interrupts playback if a live partial grows by ≥2 words within 700 ms."),
-            ("Crisp-Reply Contract:", "Enforces 1–2 short sentences (≤30 words, 220 char cap, 600 char TTS backstop) for snappy spoken turns."),
+            (
+                "Smart Turn Aggregator:",
+                "Complete sentences (. ? ! । or ≥6 words, no trailing conjunction) flush in 250 ms (TURN_FAST_FLUSH_MS); continuing clauses use 900 ms (TURN_MERGE_MS), hard-capped at 2.2 s (TURN_MAX_HOLD_MS). vad.speech_start never defers; a partial defers only when carrying new words.",
+            ),
+            (
+                "Noise-Robust VAD (LIVE_STT_*):",
+                "Sarvam Saaras v4 (endpointing=vad) tuned to threshold=0.55, min_speech_duration_ms=350, prefix_padding_ms=300, silence_duration_ms=450 (all env-tunable).",
+            ),
+            (
+                "Server NoiseGate (app/live_stt.py):",
+                "Per-160 ms PCM chunk RMS in dBFS; adaptive floor (-50 dBFS default, 5% EMA, floor ≥ -70 dBFS) + 8 dB margin + 500 ms hangover; sub-threshold frames become equal-length silence so VAD never starves (NOISE_GATE_ENABLED=0 bypasses).",
+            ),
+            (
+                "Measured Noise Benchmark:",
+                "18.9 s speech sample + 7 s pink noise → final emitted 6 s before noise ended (~1 s after speech stopped).",
+            ),
         ],
-        size=9.9,
-        gap=6,
+        size=9.2,
+        gap=4,
     )
 
-    add_card(s, Inches(6.80), Inches(3.38), Inches(5.88), Inches(3.32), fill=WHITE, line=LINE, accent_bar=BLUE)
-    add_text(s, Inches(7.05), Inches(3.58), Inches(5.38), Inches(0.32), "Multi-Tier Resilient Fallback Chain", size=14.5, bold=True)
+    add_card(s, Inches(6.83), Inches(3.26), Inches(5.85), Inches(3.46), fill=WHITE, line=LINE, accent_bar=BLUE)
+    add_text(s, Inches(7.06), Inches(3.44), Inches(5.40), Inches(0.28), "Echo Guard, Filler Strip & Fallback Chain", size=13.5, bold=True)
+    add_bullets(
+        s,
+        Inches(7.06),
+        Inches(3.78),
+        Inches(5.40),
+        Inches(1.22),
+        [
+            (
+                "Echo Guard & Filler Strip:",
+                "Ignores rep turns echoing the coach's TTS question (≥85% token overlap); clean_transcript() strips fillers (uh/um/hmm/…), stutter repeats & duplicate sentences before storage or CRM sync.",
+            ),
+            (
+                "Punctuated Short Turns & Barge-In:",
+                "Short punctuated replies ('He is the Director.') get full spoken turns; unpunctuated <6-word fragments stay silent ack-only; barge-in needs ≥2 new words in 700 ms.",
+            ),
+        ],
+        size=9.2,
+        dot_color=BLUE,
+        gap=4,
+    )
     fb_rows = [
         ["Capability", "Primary Engine", "Automatic Fallback"],
-        ["Live Voice Call STT", "Sarvam Realtime WS (saaras:v4)", "saaras:v3-realtime → MediaRecorder upload"],
-        ["Audio Upload STT", "Sarvam Saaras v4 (+25s ffmpeg)", "Groq / OpenAI Whisper → Web Speech API"],
-        ["Spoken Coach TTS", "Sarvam Bulbul v4 Flash (MP3)", "Text captions & chat bubbles (non-blocking)"],
-        ["Voice Audio UI", "WebAudio AnalyserNode 28-bar", "CSS fallback animation + reduced-motion"],
+        ["Live Call STT", "Sarvam Realtime WS (saaras:v4)", "saaras:v3-realtime → upload mode"],
+        ["Upload STT", "Sarvam Saaras v4 (+25s ffmpeg)", "Groq / OpenAI Whisper → Web Speech"],
+        ["Coach TTS", "Sarvam Bulbul v4 Flash (MP3)", "Live text captions & chat bubbles"],
     ]
-    add_table(s, Inches(7.05), Inches(4.02), Inches(5.38), Inches(2.48), fb_rows, col_widths=[1.5, 1.9, 2.0], header_fill=BLUE, size=9.2, header_size=9.2)
+    add_table(s, Inches(7.06), Inches(5.06), Inches(5.40), Inches(1.52), fb_rows, col_widths=[1.3, 1.95, 2.15], header_fill=BLUE, size=9.0, header_size=9.0)
 
     add_footer(s, 7)
 
@@ -787,47 +833,70 @@ def slide_08_extraction_and_safety(prs: Presentation):
         s,
         "07",
         "AI Extraction & Safe CRM Commits",
-        "Structured intelligence with strict human-in-the-loop guarantees",
-        "Every voice debrief passes through Pydantic schema validation, fuzzy customer resolution, and transactional SQLite commits.",
+        "Account resolution, 11-slot intelligence & idempotent CRM sync",
+        "Combines multi-turn account linking, filler-free extraction, question dedupe, human tone guardrails, and ACID SQLite commits.",
     )
 
-    # Left card: LLM extraction & provider flexibility
-    add_card(s, Inches(0.65), Inches(2.05), Inches(5.88), Inches(4.65), fill=WHITE, line=LINE, accent_bar=ACCENT)
-    add_pill(s, Inches(0.90), Inches(2.26), "APP/LLM.PY & APP/PLANNER.PY", fill=ACCENT_SOFT, fg=ACCENT, size=8.5, h_in=0.24)
-    add_text(s, Inches(0.90), Inches(2.60), Inches(5.38), Inches(0.34), "Structured Extraction & Account Matching", size=15, bold=True)
+    # Left card: Account resolution, 11 slots, dedupe & human tone
+    add_card(s, Inches(0.65), Inches(2.05), Inches(5.92), Inches(4.65), fill=WHITE, line=LINE, accent_bar=ACCENT)
+    add_pill(s, Inches(0.90), Inches(2.25), "APP/COACH.PY · APP/LLM.PY · APP/PLANNER.PY", fill=ACCENT_SOFT, fg=ACCENT, size=8.5, h_in=0.24)
+    add_text(s, Inches(0.90), Inches(2.58), Inches(5.42), Inches(0.32), "Account Resolution, 11 Slots & Human Tone", size=14.5, bold=True)
     add_bullets(
         s,
         Inches(0.90),
-        Inches(3.02),
-        Inches(5.38),
-        Inches(3.45),
+        Inches(2.96),
+        Inches(5.42),
+        Inches(3.60),
         [
-            ("Provider-Agnostic OpenAI-Compatible API:", "Works out of the box with DeepSeek (default), OpenAI, Groq, OpenRouter, Together, Fireworks, or Ollama via FALLBACK_BASE_URL / MODEL / API_KEY."),
-            ("Deterministic Local Rule Engine:", "When no API key is set or network fails, regex + heuristic extractors keep every endpoint functional offline."),
-            ("Pydantic Contract Validation:", "Validates LLMPlanExtraction (customer, deal stage/INR/competitor, note, tasks, meeting, 4 deal signals, confidence)."),
-            ("Fuzzy Matching & Disambiguation:", "Scores candidates by name, company, phone & email; blocks accidental overwrites when multiple matches exist (e.g., two 'Rakesh' accounts) and auto-creates new prospects cleanly."),
-            ("30-Day Cached Enrichment:", "Apollo.io profile lookup (employees, revenue, tech stack, hiring signals) cached in SQLite with mock-apollo fallback."),
+            (
+                "Multi-Turn Account Resolution:",
+                "'I met Manu ji yesterday' + 'He is from Metalab Solutions, CEO' links the CRM account via fuzzy company match ('metalab solutions' ≈ 'meta labs solutions'), strips honorifics & fillers (clean_transcript), and auto-creates prospect + deal when unknown.",
+            ),
+            (
+                "11-Slot Schema & Rate Rule:",
+                "Tracks decision_maker, budget, timeline, competitor, pain, next_step, industry, amount, stage, role & employees — per-employee/per-month rates stay in budget (not amount) until a total is stated.",
+            ),
+            (
+                "Question Dedupe (asked_slots):",
+                "Persists per-session ask counts to skip any slot after 2 unanswered asks, and replaces any next_question identical to an earlier session question.",
+            ),
+            (
+                "Human Colleague Tone:",
+                "LLM prompt bans 'Noted/Got it/Okay' openers, requires reacting to the specific fact, and never repeats its previous reply; deterministic local fallback rotates phrasing the same way.",
+            ),
         ],
-        size=10.5,
-        gap=8,
+        size=9.5,
+        gap=6,
     )
 
-    # Right card: Confirm-before-write transaction flow
+    # Right card: Auto CRM sync + Confirm-before-write transaction flow
     add_card(s, Inches(6.80), Inches(2.05), Inches(5.88), Inches(4.65), fill=WHITE, line=LINE, accent_bar=AMBER)
-    add_pill(s, Inches(7.05), Inches(2.26), "APP/CRM.PY — ACID COMMIT", fill=AMBER_SOFT, fg=AMBER, size=8.5, h_in=0.24)
-    add_text(s, Inches(7.05), Inches(2.60), Inches(5.38), Inches(0.34), "Confirm-Before-Write Transactional Safety", size=15, bold=True)
+    add_pill(s, Inches(7.05), Inches(2.25), "SYNC_TO_CRM & APP/CRM.PY — ACID WRITES", fill=AMBER_SOFT, fg=AMBER, size=8.5, h_in=0.24)
+    add_text(s, Inches(7.05), Inches(2.58), Inches(5.38), Inches(0.32), "Auto CRM Sync & Transactional Plan Safety", size=14.5, bold=True)
 
     tx_steps = [
-        ("Step 1 · Pending Plan", "POST /api/note or /api/voice stores draft in plans (status='pending'). Zero CRM tables are touched yet."),
-        ("Step 2 · Inline Review & Override", "Rep edits stage pills, INR value, note, task, or selects the exact matched account if ambiguous."),
-        ("Step 3 · Atomic Transaction", "POST /api/plans/{id}/confirm writes customers, deals, notes, activities, events & predictions inside one SQLite commit."),
-        ("Step 4 · Idempotent Receipt", "Re-submitting confirm returns the saved receipt with already=True — never duplicates notes, tasks, or meetings."),
+        (
+            "1 · Full Structured Auto CRM Sync",
+            "Writes structured note (decision maker, role, industry, employees, budget, timeline, competitor, pain, next step, private notes), customer title/industry/employees & deal + task on brief_complete and new details.",
+        ),
+        (
+            "2 · Idempotent synced_state Upserts",
+            "Persists synced_state (note_id, activity_id, deal_id, slots) so automatic or manual re-syncs update the same note and open task in place without duplicates.",
+        ),
+        (
+            "3 · Log Tab Pending Plan Review",
+            "POST /api/note & /api/voice stage a Pydantic-validated draft in plans (status='pending') with disambiguation picker before mutating CRM tables.",
+        ),
+        (
+            "4 · Atomic Confirm & Receipt",
+            "POST /api/plans/{id}/confirm commits customers, deals, notes, tasks, meetings & GBDT score in one SQLite transaction (already=True on retry).",
+        ),
     ]
     for i, (tt, tb) in enumerate(tx_steps):
-        ty = Inches(3.06 + i * 0.86)
-        add_rect(s, Inches(7.05), ty, Inches(5.38), Inches(0.76), fill=SOFT, shape=MSO_SHAPE.ROUNDED_RECTANGLE, radius=0.10)
-        add_text(s, Inches(7.22), ty + Inches(0.08), Inches(5.05), Inches(0.24), tt, size=11, color=INK, bold=True)
-        add_text(s, Inches(7.22), ty + Inches(0.34), Inches(5.05), Inches(0.38), tb, size=9.6, color=MUTED, spacing=1.12)
+        ty = Inches(2.98 + i * 0.90)
+        add_rect(s, Inches(7.05), ty, Inches(5.38), Inches(0.81), fill=SOFT, shape=MSO_SHAPE.ROUNDED_RECTANGLE, radius=0.10)
+        add_text(s, Inches(7.20), ty + Inches(0.06), Inches(5.08), Inches(0.22), tt, size=10.4, color=INK, bold=True)
+        add_text(s, Inches(7.20), ty + Inches(0.28), Inches(5.08), Inches(0.49), tb, size=9.0, color=MUTED, spacing=1.10)
 
     add_footer(s, 8)
 
@@ -839,7 +908,7 @@ def slide_09_ml_and_coach(prs: Presentation):
         "08",
         "ML Conversion Scoring & Coach Intelligence",
         "Explainable GBDT win prediction + deterministic sales playbooks",
-        "Combines scikit-learn supervised learning (app/predict.py) with deterministic domain rules (app/coach.py) for trustworthy coaching.",
+        "Combines scikit-learn supervised learning (app/predict.py) with 11-slot coaching rules & auto-sync (app/coach.py).",
     )
 
     # Left: ML Model Spec Card
@@ -879,23 +948,23 @@ def slide_09_ml_and_coach(prs: Presentation):
     # Right: Deterministic Sales Coach Rules
     add_card(s, Inches(6.95), Inches(2.05), Inches(5.73), Inches(4.65), fill=WHITE, line=LINE, accent_bar=BLUE)
     add_pill(s, Inches(7.20), Inches(2.26), "DETERMINISTIC SALES COACH", fill=BLUE_SOFT, fg=BLUE, size=8.5, h_in=0.24)
-    add_text(s, Inches(7.20), Inches(2.60), Inches(5.25), Inches(0.34), "Zero-Hallucination Coaching Guardrails", size=14.5, bold=True)
+    add_text(s, Inches(7.20), Inches(2.60), Inches(5.25), Inches(0.34), "11-Slot Priority, Dedupe & Auto-Sync Rules", size=14.5, bold=True)
     add_bullets(
         s,
         Inches(7.20),
-        Inches(3.02),
+        Inches(3.00),
         Inches(5.25),
-        Inches(3.52),
+        Inches(3.56),
         [
-            ("Strict 6-Slot Gap Priority:", "Never re-asks known CRM facts. Asks one missing slot in order: customer → decision_maker → budget → timeline → competitor → pain → next_step."),
-            ("IST Best-Time Call Windows:", "touches ≥ 4 → urgent Today/Tomorrow 10:30–12:00 IST; slow replies (≥20h) → 09:30–11:00 IST; retail/trading → Tue–Fri 15:00–17:00 IST; owners → Tue–Thu 11:00–13:00 IST."),
-            ("Same-Industry Mera.work Proof:", "Queries real CRM peers in the same industry ranked by stage (won > negotiation > proposal > qualified)."),
-            ("Live Score Movement:", "Recalculates GBDT win odds after every rep turn and renders ▲ / ▼ probability delta immediately."),
-            ("Private Internal Notes:", "Separates internal coaching notes ('Private — only visible to you') from customer talking points."),
+            ("11 Slots & Per-Slot Priority:", "Tracks 11 slots; asks 1 missing gap in order: customer → decision_maker → budget → amount → employees → timeline → competitor → pain → next_step (plus passive role, industry, stage)."),
+            ("Ask-Count Skip Rule (asked_slots):", "Never re-asks filled slots; skips any unanswered slot after 2 asks (rephrasing ask #2) and blocks duplicate session questions."),
+            ("Proof by Industry (Mera.work):", "Selects real CRM peers in the same normalized industry ranked by stage (won > negotiation > proposal > qualified)."),
+            ("IST Best-Time Windows:", "touches ≥ 4 → Today/Tomorrow 10:30–12:00 IST; latency ≥ 20h → 09:30–11:00 IST; retail/trading → Tue–Fri 15:00–17:00 IST; owners → Tue–Thu 11:00–13:00 IST."),
+            ("Live Score Delta & Auto CRM Sync:", "Re-scores GBDT odds (▲ / ▼) per turn, separates private notes, and auto-syncs customer, deal, full note & task via synced_state."),
         ],
-        size=10.2,
+        size=9.6,
         dot_color=BLUE,
-        gap=7,
+        gap=5.5,
     )
 
     add_footer(s, 9)
@@ -907,37 +976,42 @@ def slide_10_data_and_apis(prs: Presentation):
         s,
         "09",
         "Database Schema & API Surface",
-        "11 SQLite WAL tables and a clean REST + WebSocket API",
-        "Everything captured by voice, Coach, or dashboard flows through a single normalized schema (app/db.py) and FastAPI contract (app/main.py).",
+        "11 SQLite WAL tables (auto-migrated) and REST + WebSocket API",
+        "Schema migrations run idempotently via _ensure_column in app/db.py; every voice and CRM action flows through app/main.py.",
     )
 
     # Left: Database Schema Table
-    add_text(s, Inches(0.65), Inches(1.98), Inches(5.8), Inches(0.30), "SQLite Data Model (11 Tables · WAL Mode)", size=13, bold=True)
+    add_text(s, Inches(0.65), Inches(1.98), Inches(5.85), Inches(0.30), "SQLite Data Model (11 Tables · WAL · _ensure_column)", size=12.8, bold=True)
     db_rows = [
         ["Domain", "Tables", "Key Stored Data"],
-        ["Core CRM", "customers, deals", "Contacts, company, industry, stage, INR, touches, decision_maker"],
-        ["Timeline", "notes, activities, events", "Transcript + note body, follow-up tasks (open/done), meetings"],
+        ["Core CRM", "customers, deals", "Contacts, company, title/role, industry, employees, stage, INR, DM"],
+        ["Timeline", "notes, activities, events", "Clean transcript + structured note, follow-up tasks, meetings"],
         ["Voice Plans", "plans", "Pending/confirmed/cancelled JSON drafts + idempotent receipts"],
-        ["Voice Coach", "coach_sessions, coach_messages", "6-slot discovery JSON, turn history, booked slots, score deltas"],
+        [
+            "Voice Coach",
+            "coach_sessions, coach_messages",
+            "11-slot JSON, asked_slots (JSON), last_asked_slot, synced_state (JSON: note_id/activity_id/deal_id/slots) via _ensure_column",
+        ],
         ["Intelligence", "predictions, prep_briefs, enrichments", "GBDT probability/drivers, cached call briefs, 30d Apollo profiles"],
     ]
-    add_table(s, Inches(0.65), Inches(2.32), Inches(5.85), Inches(4.35), db_rows, col_widths=[1.25, 1.85, 2.75], header_fill=INK, size=9.4, header_size=9.5)
+    add_table(s, Inches(0.65), Inches(2.32), Inches(5.88), Inches(4.36), db_rows, col_widths=[1.10, 1.72, 3.06], header_fill=INK, size=9.1, header_size=9.4)
 
     # Right: API Endpoints Table
-    add_text(s, Inches(6.75), Inches(1.98), Inches(5.9), Inches(0.30), "FastAPI Endpoints (REST + WebSocket)", size=13, bold=True)
+    add_text(s, Inches(6.75), Inches(1.98), Inches(5.93), Inches(0.30), "FastAPI Endpoints (REST + WebSocket)", size=12.8, bold=True)
     api_rows = [
         ["Method & Route", "Purpose"],
         ["GET /api/dashboard", "Salesperson Home KPIs, weekly meetings & actionable alerts"],
         ["GET /api/crm/overview", "Sample MeraCRM: voice captures, contacts, deals, tasks, events"],
-        ["POST /api/note & /api/voice", "Text or audio → AI plan draft (matched account + ML score)"],
+        ["POST /api/note & /api/voice", "Text or audio (clean_transcript) → AI plan draft + ML score"],
         ["POST /api/plans/{id}/confirm", "Atomic CRM write (idempotent receipt) or /cancel"],
-        ["WS /ws/stt", "16 kHz PCM16 streaming bridge to Sarvam Realtime STT"],
-        ["POST /api/coach/*", "start, reply, voice (upload fallback), schedule, save-note"],
+        ["WS /ws/stt", "16 kHz PCM16 NoiseGate + TurnAggregator → Sarvam Realtime STT"],
+        ["POST /api/coach/*", "start, reply (auto-sync), voice, schedule, save-note"],
+        ["POST /api/coach/{id}/sync-crm", "Idempotent full CRM sync (customer, deal, note, task, score)"],
         ["GET /api/tts/stream", "Chunked audio/mpeg TTS streaming via Bulbul v4 Flash"],
         ["GET/POST /api/deals/*", "Prioritized pipeline, deal detail, GBDT re-score, call prep"],
         ["GET /api/health & /api/stats", "Active AI/voice/enrichment engines & time-saved stats"],
     ]
-    add_table(s, Inches(6.75), Inches(2.32), Inches(5.93), Inches(4.35), api_rows, col_widths=[2.45, 3.48], header_fill=ACCENT, size=9.2, header_size=9.5)
+    add_table(s, Inches(6.75), Inches(2.32), Inches(5.93), Inches(4.36), api_rows, col_widths=[2.55, 3.38], header_fill=ACCENT, size=9.0, header_size=9.3)
 
     add_footer(s, 10)
 
@@ -948,45 +1022,45 @@ def slide_11_cloud_security_qa(prs: Presentation):
         s,
         "10",
         "Deployment, Security & Verification",
-        "Live on Cloud Run with clean security & 48 automated tests",
-        "Portable across local Python venv, Docker Compose, and serverless Google Cloud Run.",
+        "Live on Cloud Run & Oracle VPS with 79 automated pytest tests",
+        "Dual HTTPS production deployments backed by strict secret hygiene and 12 zero-network pytest verification suites.",
     )
 
     cards = [
         (
-            "Google Cloud Run Deployment",
+            "Dual Live Cloud Deployments",
             ACCENT,
             ACCENT_SOFT,
-            "LIVE IN ASIA-SOUTHEAST1",
+            "CLOUD RUN + ORACLE VPS",
             [
-                ("Buildless Python 3.13 Runtime:", "Deployed via gcloud alpha run deploy --no-build --base-image=python313 --run-upload with vendored Linux x86_64 wheels."),
-                ("Portable SQLite Layer:", "Bundles pysqlite3-binary fallback for minimal container images; runs on writable /tmp/app.db with AUTO_SEED=force."),
-                ("Zero-Config Startup:", "Procfile runs python3 -m app.main binding dynamically to $PORT (8080 on Cloud Run, 3012 locally)."),
-                ("Docker & Local Parity:", "Dockerfile pre-runs make_data.py, train.py & seed.py + installs ffmpeg for >30s audio chunking."),
+                ("Google Cloud Run (asia-southeast1):", f"{LIVE_URL} — buildless Python 3.13 runtime with pysqlite3-binary & AUTO_SEED=force."),
+                ("Oracle VPS (Docker + Caddy TLS):", f"{VPS_URL} — persistent SQLite WAL volume behind automatic Caddy HTTPS & WS proxy."),
+                ("Zero-Config Startup:", "Procfile & Uvicorn bind dynamically to $PORT (8080 Cloud Run, 3012 Docker/local)."),
+                ("Self-Contained Container:", "Dockerfile pre-runs make_data.py, train.py & seed.py + bundles ffmpeg for >30s audio chunking."),
             ],
         ),
         (
-            "Security & Secrets Hygiene",
+            "Security & Data Hygiene",
             BLUE,
             BLUE_SOFT,
             "ZERO HARDCODED KEYS",
             [
-                ("Strict Secret Isolation:", ".env* excluded in both .gitignore and .gcloudignore; API keys are never logged or returned by /api/health."),
-                ("Cloud Secret Manager Ready:", "Production API keys (SARVAM_API_KEY, FALLBACK_API_KEY, APOLLO_API_KEY) mount via --set-secrets on upgraded GCP projects."),
-                ("Human-Confirmed Writes:", "No autonomous CRM mutation — every voice update requires explicit confirmation before SQLite commit."),
-                ("Input Validation:", "All API payloads validated with Pydantic v2 schemas; SQL queries fully parameterized."),
+                ("Strict Secret Isolation:", ".env* excluded in .gitignore and .gcloudignore; API keys are never logged or returned by /api/health."),
+                ("Secret Manager & Env Ready:", "SARVAM_API_KEY, FALLBACK_API_KEY & APOLLO_API_KEY mount via Secret Manager or Docker env."),
+                ("Safe & Idempotent Writes:", "Log tab requires explicit Confirm & write; Coach auto-sync updates in place via synced_state."),
+                ("Sanitized & Validated:", "Pydantic v2 validates payloads; clean_transcript() strips fillers before parameterized SQL writes."),
             ],
         ),
         (
-            "Testing & Browser Verification",
+            "79 Automated Tests & Probes",
             AMBER,
             AMBER_SOFT,
-            "48 PYTEST CASES",
+            "79 PYTEST CASES",
             [
-                ("Comprehensive Pytest Suite:", "Covers test_api, test_coach, test_crisp_replies, test_live_stt, test_natural_turn, test_predict, test_voice_conversation, test_home_crm."),
-                ("Zero-Network Deterministic Tests:", "All AI/STT/TTS/LLM flows verified offline with mocked transports and isolated tmp_path SQLite databases."),
-                ("Browser UI Verified:", "Verified across Home KPIs, Meetings filters, MeraCRM Voice Captures, Contacts, Deals, and Tasks."),
-                ("Live E2E Audio Probe:", "scripts/live_check.py streams sample audio through /ws/stt to benchmark latency milestones."),
+                ("Full Pytest Coverage (79 Tests):", "Covers API, coach, crisp replies, natural turn, turn flush, noise gate, transcript clean, smart coach, live STT, voice conversation, home CRM & prediction."),
+                ("Zero-Network Deterministic Runs:", "All STT/TTS/WS/NoiseGate/LLM flows verified offline with fake clocks, mocked transports & tmp_path DBs."),
+                ("Schema & Dedupe Guards:", "Verifies _ensure_column migrations, 2-ask slot skipping, TTS echo guard & idempotent re-syncs."),
+                ("Live E2E Audio Probe:", "scripts/live_check.py streams PCM + pink noise through /ws/stt to benchmark turn-flush latency."),
             ],
         ),
     ]
@@ -997,8 +1071,8 @@ def slide_11_cloud_security_qa(prs: Presentation):
         cx = Inches(0.65) + i * (cw + gap)
         add_card(s, cx, Inches(2.05), cw, Inches(4.65), fill=WHITE, line=LINE, accent_bar=col)
         add_pill(s, cx + Inches(0.20), Inches(2.26), badge, fill=soft, fg=col, size=8.5, h_in=0.24)
-        add_text(s, cx + Inches(0.20), Inches(2.60), cw - Inches(0.40), Inches(0.36), title, size=14, bold=True)
-        add_bullets(s, cx + Inches(0.20), Inches(3.04), cw - Inches(0.40), Inches(3.48), pts, size=10.0, dot_color=col, gap=8)
+        add_text(s, cx + Inches(0.20), Inches(2.60), cw - Inches(0.40), Inches(0.36), title, size=13.8, bold=True)
+        add_bullets(s, cx + Inches(0.20), Inches(3.02), cw - Inches(0.40), Inches(3.54), pts, size=9.4, dot_color=col, gap=6.5)
 
     add_footer(s, 11)
 
@@ -1011,46 +1085,46 @@ def slide_12_economics_roadmap(prs: Presentation):
         "11",
         "Economics, Roadmap & Live Demo",
         "Built to scale affordably across India's B2B field sales teams",
-        "Sub-₹2 per voice-logged call with a clear path from pilot to full enterprise CRM integration.",
+        "Sub-₹2 per voice-logged call with core voice & smart-coach milestones shipped and enterprise connectors next.",
         on_dark=True,
     )
 
     # Left: Unit Economics card
-    add_card(s, Inches(0.65), Inches(2.02), Inches(5.75), Inches(3.22), fill=DARK_CARD, line=DARK_LINE)
+    add_card(s, Inches(0.65), Inches(2.02), Inches(5.65), Inches(3.24), fill=DARK_CARD, line=DARK_LINE)
     add_pill(s, Inches(0.90), Inches(2.22), "API UNIT ECONOMICS", fill=DARK, fg=ACCENT_BRIGHT, size=9, h_in=0.26)
-    add_text(s, Inches(0.90), Inches(2.58), Inches(5.25), Inches(0.32), "Estimated Cost per Sales Call", size=15, color=WHITE, bold=True)
+    add_text(s, Inches(0.90), Inches(2.58), Inches(5.15), Inches(0.32), "Estimated Cost per Sales Call", size=15, color=WHITE, bold=True)
     econ_items = [
         ("Sarvam Saaras v4 STT:", "₹0.49 / min (~₹0.25 for a 30s debrief)"),
         ("Sarvam Bulbul v4 Flash TTS:", "₹2.00 / 1,000 chars (~₹0.40 per coached call)"),
         ("DeepSeek LLM (deepseek-chat):", "< ₹0.15 per structured extraction or turn"),
         ("Total Blended Cost:", "~₹1 – ₹2 per meeting vs ~4 min rep time saved"),
     ]
-    add_bullets(s, Inches(0.90), Inches(3.00), Inches(5.25), Inches(2.08), econ_items, size=10.3, color=WHITE, dot_color=ACCENT_BRIGHT, gap=7)
+    add_bullets(s, Inches(0.90), Inches(3.00), Inches(5.15), Inches(2.10), econ_items, size=10.2, color=WHITE, dot_color=ACCENT_BRIGHT, gap=7)
 
-    # Right: Production Roadmap card
-    add_card(s, Inches(6.65), Inches(2.02), Inches(6.03), Inches(3.22), fill=DARK_CARD, line=DARK_LINE)
-    add_pill(s, Inches(6.90), Inches(2.22), "PRODUCTION ROADMAP", fill=DARK, fg=ACCENT_BRIGHT, size=9, h_in=0.26)
-    add_text(s, Inches(6.90), Inches(2.58), Inches(5.5), Inches(0.32), "Next Milestones Beyond Prototype", size=15, color=WHITE, bold=True)
+    # Right: Production Roadmap card (Shipped vs Future)
+    add_card(s, Inches(6.50), Inches(2.02), Inches(6.18), Inches(3.24), fill=DARK_CARD, line=DARK_LINE)
+    add_pill(s, Inches(6.75), Inches(2.22), "SHIPPED & NEXT ROADMAP", fill=DARK, fg=ACCENT_BRIGHT, size=9, h_in=0.26)
+    add_text(s, Inches(6.75), Inches(2.58), Inches(5.70), Inches(0.32), "Shipped Capabilities & Enterprise Next Steps", size=14.5, color=WHITE, bold=True)
     road_items = [
-        ("1. Cloud Persistence & Auth:", "Upgrade SQLite to Firestore / Cloud SQL + Firebase Auth SSO."),
-        ("2. Secret Manager Live Voice:", "Mount Sarvam + LLM keys via Secret Manager for hands-free calls."),
-        ("3. External CRM Connectors:", "Two-way sync for HubSpot, Zoho CRM, Salesforce & Calendar."),
-        ("4. Multilingual Field Rollout:", "Auto-detect Hindi, Hinglish, Tamil, Marathi & Kannada via Saaras v4."),
+        ("Done — Live Voice & NoiseGate:", "Realtime streaming voice, noise-robust turn taking (250 ms flush) & filler-free clean_transcript."),
+        ("Done — Smart Coach & Auto Sync:", "Account resolution, 11 slots, asked_slots question dedupe & idempotent synced_state CRM sync."),
+        ("Next — Auth Gate & Production DB:", "Rep login/SSO authentication gate + managed Postgres / Firestore database."),
+        ("Next — CRM Connectors & Mobile PWA:", "Multi-tenant Odoo & Zoho CRM two-way connectors + installable mobile PWA."),
     ]
-    add_bullets(s, Inches(6.90), Inches(3.00), Inches(5.5), Inches(2.08), road_items, size=10.3, color=WHITE, dot_color=ACCENT_BRIGHT, gap=7)
+    add_bullets(s, Inches(6.75), Inches(2.98), Inches(5.70), Inches(2.16), road_items, size=9.6, color=WHITE, dot_color=ACCENT_BRIGHT, gap=5.5)
 
     # Bottom Live Demo CTA banner
     add_card(s, Inches(0.65), Inches(5.45), Inches(12.03), Inches(1.22), fill=ACCENT, line=ACCENT)
-    add_text(s, Inches(0.95), Inches(5.60), Inches(11.4), Inches(0.32), "TRY IT LIVE RIGHT NOW", size=10, color=ACCENT_SOFT, bold=True)
-    add_text(s, Inches(0.95), Inches(5.88), Inches(11.4), Inches(0.36), LIVE_URL, size=18, color=WHITE, bold=True)
+    add_text(s, Inches(0.95), Inches(5.58), Inches(11.4), Inches(0.28), "TRY BOTH LIVE DEPLOYMENTS RIGHT NOW", size=9.8, color=ACCENT_SOFT, bold=True)
+    add_text(s, Inches(0.95), Inches(5.86), Inches(11.4), Inches(0.36), f"{LIVE_URL}   ·   {VPS_URL}", size=14.5, color=WHITE, bold=True)
     add_text(
         s,
         Inches(0.95),
-        Inches(6.28),
+        Inches(6.27),
         Inches(11.4),
         Inches(0.30),
-        "Home KPIs → Start Voice Log → Tap 'Use demo note' → Confirm & write → Open MeraCRM tab to inspect every captured CRM field.",
-        size=10.5,
+        "Home KPIs → Coach Live Voice Call (or Log Tab demo note) → Auto-synced customer, deal, structured note & task in MeraCRM.",
+        size=10.3,
         color=ACCENT_SOFT,
     )
 
