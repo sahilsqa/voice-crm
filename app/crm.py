@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app import enrich as enrich_mod
-from app import predict, prep
+from app import llm, predict, prep
 from app.config import STAGES
 from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
 
@@ -1224,7 +1224,13 @@ def _build_voice_captures(conn: Any) -> list[dict[str, Any]]:
                 {"field": "Win score", "value": f"{int(round(float(sr['last_probability']) * 100))}%"}
             )
 
-        transcript_text = " | ".join(m["content"] for m in rep_msgs if m.get("content"))
+        transcript_text = " | ".join(
+            cleaned
+            for m in rep_msgs
+            if m.get("content")
+            for cleaned in (llm.clean_transcript(str(m["content"])),)
+            if cleaned
+        )
         captures.append(
             {
                 "id": sr["id"],

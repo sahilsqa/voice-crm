@@ -243,6 +243,16 @@ def _local_extract_plan(prompt: str) -> dict[str, Any]:
                 company = m.group(2).strip(" .,")
             break
 
+    if cust_name:
+        cust_name = re.sub(
+            r"^(?:(?:mr|mrs|ms|miss|dr|prof|shri|sri|smt)\.?\s+)+",
+            "",
+            cust_name,
+            flags=re.IGNORECASE,
+        ).strip(" .,") or None
+        if cust_name and re.fullmatch(_FILLER_TOKEN_CORE, cust_name, flags=re.IGNORECASE):
+            cust_name = None
+
     if not company:
         comp_m = re.search(
             r"\b(?:at|from)\s+([A-Z][A-Za-z0-9&]+(?:\s+[A-Z][A-Za-z0-9&]+){0,3})\b",
@@ -252,6 +262,14 @@ def _local_extract_plan(prompt: str) -> dict[str, Any]:
             cand_comp = comp_m.group(1).strip()
             if cand_comp.lower() not in _WEEKDAYS:
                 company = cand_comp
+
+    if company:
+        comp_tokens = [
+            tok
+            for tok in company.split()
+            if not re.fullmatch(_FILLER_TOKEN_CORE, tok.strip(".,;"), flags=re.IGNORECASE)
+        ]
+        company = " ".join(comp_tokens).strip(" .,") or None
 
     # 3. Amount & product
     amount = _parse_inr_amount(transcript)
@@ -856,6 +874,340 @@ def _clean_plain_text(text: str | None) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     cleaned = re.sub(r"^[-–—•]+\s*", "", cleaned).strip()
     return cleaned
+
+
+_UHHUH_RE = re.compile(r"\buh[-\s]+huh\b", re.IGNORECASE)
+_FILLER_TOKEN_CORE = r"(?:uh+|um+|uhm+|ah+|eh+|er|erm|hm+|mm+|mhm)"
+_FILLER_PHRASE_CORE = (
+    r"(?:you\s+know|i\s+mean|sort\s+of|kind\s+of|basically|actually|literally|like\s+i\s+said|as\s+i\s+said)"
+)
+_SENT_START_FILLER_TOKEN_RE = re.compile(
+    rf"^{_FILLER_TOKEN_CORE}\b(?:\s*,)?\s*",
+    re.IGNORECASE,
+)
+_SENT_START_FILLER_PHRASE_COMMA_RE = re.compile(
+    rf"^{_FILLER_PHRASE_CORE}\s*,\s*",
+    re.IGNORECASE,
+)
+_SENT_START_FILLER_PHRASE_BARE_RE = re.compile(
+    r"^(?:(?:basically|actually|literally|like\s+i\s+said|as\s+i\s+said|sort\s+of|kind\s+of)\s+"
+    r"|i\s+mean(?!\s+to\b)\s+"
+    r"|you\s+know\s+(?=(?:i|he|she|they|we|it|there|this|that's|mr|mrs|ms|shri|smt)\b))",
+    re.IGNORECASE,
+)
+_COMMA_BOUNDED_FILLER_RE = re.compile(
+    rf"(\b[A-Za-z']+\b)?\s*,\s*(?:{_FILLER_TOKEN_CORE}|{_FILLER_PHRASE_CORE})\b\s*,",
+    re.IGNORECASE,
+)
+_TRAILING_COMMA_FILLER_RE = re.compile(
+    rf",\s*(?:{_FILLER_TOKEN_CORE}|{_FILLER_PHRASE_CORE})\b\s*(?=(?:\.\.\.|[…!?।.])?$)",
+    re.IGNORECASE,
+)
+_MID_FILLER_TOKEN_RE = re.compile(
+    rf"\b{_FILLER_TOKEN_CORE}\b(?:\s*,)?",
+    re.IGNORECASE,
+)
+_MID_KIND_SORT_OF_RE = re.compile(
+    r"(?:(\b[A-Za-z']+\b)\s+)?\b(?:kind|sort)\s+of\b(?:\s*,)?",
+    re.IGNORECASE,
+)
+_REPEAT_3W_RE = re.compile(
+    r"\b([A-Za-z]+(?:'[A-Za-z]+)?\s+[A-Za-z]+(?:'[A-Za-z]+)?\s+[A-Za-z]+(?:'[A-Za-z]+)?)(?:\s+\1)+\b",
+    re.IGNORECASE,
+)
+_REPEAT_2W_RE = re.compile(
+    r"\b([A-Za-z]+(?:'[A-Za-z]+)?\s+[A-Za-z]+(?:'[A-Za-z]+)?)(?:\s+\1)+\b",
+    re.IGNORECASE,
+)
+_REPEAT_1W_RE = re.compile(
+    r"\b([A-Za-z]+(?:'[A-Za-z]+)?)(?:\s+\1)+\b",
+    re.IGNORECASE,
+)
+_NO_COMMA_AFTER_WORDS = frozenset(
+    {
+        "from",
+        "at",
+        "in",
+        "into",
+        "of",
+        "to",
+        "for",
+        "with",
+        "by",
+        "on",
+        "about",
+        "regarding",
+        "the",
+        "a",
+        "an",
+        "my",
+        "our",
+        "his",
+        "her",
+        "their",
+        "this",
+        "that",
+        "i",
+        "he",
+        "she",
+        "they",
+        "we",
+        "you",
+        "it",
+        "who",
+        "is",
+        "are",
+        "was",
+        "were",
+        "am",
+        "be",
+        "been",
+        "has",
+        "have",
+        "had",
+        "will",
+        "would",
+        "can",
+        "could",
+        "should",
+        "met",
+        "meet",
+        "called",
+        "visited",
+        "and",
+        "or",
+        "but",
+        "so",
+        "because",
+        "than",
+        "as",
+    }
+)
+_KIND_OF_NOUN_PRECEDERS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "what",
+        "which",
+        "some",
+        "any",
+        "no",
+        "every",
+        "each",
+        "all",
+        "same",
+        "different",
+        "other",
+        "another",
+        "certain",
+        "one",
+        "new",
+    }
+)
+_NON_SPLIT_ABBREVS = frozenset(
+    {
+        "mr",
+        "mrs",
+        "ms",
+        "miss",
+        "dr",
+        "prof",
+        "shri",
+        "sri",
+        "smt",
+        "sr",
+        "jr",
+        "rs",
+        "inr",
+        "pvt",
+        "ltd",
+        "co",
+        "inc",
+        "corp",
+        "vs",
+        "etc",
+        "no",
+        "st",
+        "fig",
+        "approx",
+        "e.g",
+        "i.e",
+    }
+)
+
+
+def _split_sentences_preserving_abbrevs(text: str) -> list[str]:
+    """Split text on sentence boundaries while keeping Mr., S., Rs., 11 a.m., etc. intact."""
+    parts: list[str] = []
+    start = 0
+    for m in re.finditer(r"(\.\.\.|[.!?।]+)(\s+)", text):
+        punct = m.group(1)
+        if punct == ".":
+            prefix = text[start : m.start(1)]
+            pw_m = re.search(r"([A-Za-z]+(?:\.[A-Za-z]+)*)$", prefix)
+            if pw_m:
+                pw_low = pw_m.group(1).lower()
+                if pw_low in _NON_SPLIT_ABBREVS:
+                    continue
+                if pw_low in ("a.m", "p.m"):
+                    after_idx = m.end(2)
+                    if after_idx < len(text) and text[after_idx].islower():
+                        continue
+                if len(pw_low) == 1 and not re.search(
+                    r"\b(?:tier|competitor|option|phase|part|plan)\s+[A-Za-z]$",
+                    prefix,
+                    re.IGNORECASE,
+                ):
+                    continue
+        chunk = text[start : m.end(1)].strip()
+        if chunk:
+            parts.append(chunk)
+        start = m.end(2)
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _restore_uhhuh(text: str, protected: list[str]) -> str:
+    if not protected:
+        return text
+
+    def _repl(m: re.Match[str]) -> str:
+        idx = int(m.group(1))
+        orig = protected[idx]
+        if m.group(0)[0].isupper() and orig[0].islower():
+            return orig[0].upper() + orig[1:]
+        return orig
+
+    return re.sub(r"\b[Uu]hhuhkeep(\d+)x\b", _repl, text)
+
+
+def _clean_single_sentence(
+    sent: str,
+    protected: list[str],
+    *,
+    is_first_sentence: bool,
+    orig_first_alpha_upper: bool,
+) -> str:
+    orig_masked = sent.strip()
+    if not orig_masked:
+        return ""
+    orig_unmasked = _restore_uhhuh(orig_masked, protected)
+    orig_ends_comma = orig_masked.endswith(",")
+
+    def _comma_filler_repl(m: re.Match[str]) -> str:
+        prev_w = m.group(1)
+        if prev_w and prev_w.lower() in _NO_COMMA_AFTER_WORDS:
+            return f"{prev_w} "
+        if prev_w:
+            return f"{prev_w}, "
+        return ", "
+
+    def _mid_kind_repl(m: re.Match[str]) -> str:
+        prev_w = m.group(1)
+        if prev_w and prev_w.lower() in _KIND_OF_NOUN_PRECEDERS:
+            return m.group(0)
+        if prev_w:
+            return f"{prev_w} "
+        return " "
+
+    s = orig_masked
+    for _ in range(5):
+        prev = s
+        s = re.sub(r"^[,;:\-–—\s]+", "", s)
+        s = _SENT_START_FILLER_TOKEN_RE.sub("", s)
+        s = _SENT_START_FILLER_PHRASE_COMMA_RE.sub("", s)
+        s = _SENT_START_FILLER_PHRASE_BARE_RE.sub("", s)
+        s = _COMMA_BOUNDED_FILLER_RE.sub(_comma_filler_repl, s)
+        s = _TRAILING_COMMA_FILLER_RE.sub("", s)
+        s = _MID_FILLER_TOKEN_RE.sub(" ", s)
+        s = _MID_KIND_SORT_OF_RE.sub(_mid_kind_repl, s)
+        s = re.sub(r"\s+", " ", s).strip()
+        if s == prev:
+            break
+
+    for _ in range(3):
+        prev = s
+        s = _REPEAT_3W_RE.sub(r"\1", s)
+        s = _REPEAT_2W_RE.sub(r"\1", s)
+        s = _REPEAT_1W_RE.sub(r"\1", s)
+        if s == prev:
+            break
+
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+([.,!?;:।…])", r"\1", s)
+    s = re.sub(r"(?:,\s*){2,}", ", ", s)
+    s = re.sub(r",(?=[^\s\d.,!?;:।…])", ", ", s)
+    s = re.sub(r",\s*(\.\.\.|[…!?।.])", r"\1", s)
+    s = re.sub(r"^[,;:\-–—\s]+", "", s)
+    if not orig_ends_comma:
+        s = re.sub(r",\s*$", "", s)
+    s = s.strip()
+
+    if not re.search(r"[^\W_]", s):
+        return ""
+
+    s = _restore_uhhuh(s, protected)
+
+    should_cap = (
+        (not is_first_sentence)
+        or orig_first_alpha_upper
+        or (s != orig_unmasked)
+        or bool(re.search(r"[.!?।]", s))
+    )
+    if should_cap and s and s[0].isalpha() and s[0].islower():
+        s = s[0].upper() + s[1:]
+    return s
+
+
+def clean_transcript(text: str) -> str:
+    """Deterministically strip speech fillers, stutters, and duplicate sentences from STT text."""
+    if not text:
+        return ""
+    raw = re.sub(r"\s+", " ", str(text)).strip()
+    if not raw:
+        return ""
+
+    orig_first_alpha_upper = raw[0].isupper()
+    protected: list[str] = []
+
+    def _mask_uhhuh(m: re.Match[str]) -> str:
+        idx = len(protected)
+        tok = m.group(0)
+        protected.append(tok)
+        prefix = "Uhhuhkeep" if tok[0].isupper() else "uhhuhkeep"
+        return f"{prefix}{idx}x"
+
+    masked = _UHHUH_RE.sub(_mask_uhhuh, raw)
+    raw_sentences = _split_sentences_preserving_abbrevs(masked)
+    if not raw_sentences:
+        return ""
+
+    cleaned_sentences: list[str] = []
+    seen_norms: set[str] = set()
+    for idx, raw_sent in enumerate(raw_sentences):
+        cleaned = _clean_single_sentence(
+            raw_sent,
+            protected,
+            is_first_sentence=(idx == 0 and len(cleaned_sentences) == 0),
+            orig_first_alpha_upper=orig_first_alpha_upper,
+        )
+        if not cleaned:
+            continue
+        norm_key = re.sub(r"[^a-z0-9\u0900-\u097F]+", " ", cleaned.lower()).strip()
+        if norm_key and norm_key in seen_norms:
+            continue
+        if norm_key:
+            seen_norms.add(norm_key)
+        cleaned_sentences.append(cleaned)
+
+    return " ".join(cleaned_sentences).strip()
 
 
 def clamp_text(text: str | None, max_chars: int) -> str:

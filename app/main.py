@@ -124,7 +124,11 @@ async def voice_to_plan(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    plan = planner.build_plan(transcript=transcript, rep=rep)
+    transcript = llm.clean_transcript(transcript)
+    try:
+        plan = planner.build_plan(transcript=transcript, rep=rep)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"transcript": transcript, "plan": plan}
 
 
@@ -389,27 +393,39 @@ async def coach_voice_turn(
     _ = rep
     audio_bytes = await audio.read()
     try:
-        transcript = stt.transcribe(audio_bytes, mime=audio.content_type or "audio/webm")
+        raw_transcript = stt.transcribe(audio_bytes, mime=audio.content_type or "audio/webm")
     except stt.STTUnavailableError as exc:
         return JSONResponse(status_code=501, content={"ok": False, "detail": str(exc)})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if not transcript.strip():
+    if not raw_transcript.strip():
         raise HTTPException(status_code=400, detail="Audio transcription returned empty text.")
 
+    transcript = llm.clean_transcript(raw_transcript)
+    prev_msg_count = 0
     try:
-        session = coach.reply(session_id=session_id, message=transcript)
+        prev_sess = coach.get_session(session_id)
+        prev_msg_count = len(prev_sess.get("messages") or [])
+    except LookupError:
+        pass
+
+    try:
+        session = coach.reply(session_id=session_id, message=raw_transcript)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    session_msgs = session.get("messages") or []
+    turn_added = len(session_msgs) > prev_msg_count
+
     coach_text = ""
-    for msg in reversed(session.get("messages") or []):
-        if msg.get("role") == "coach" and msg.get("content"):
-            coach_text = str(msg["content"]).strip()
-            break
+    if turn_added:
+        for msg in reversed(session_msgs):
+            if msg.get("role") == "coach" and msg.get("content"):
+                coach_text = str(msg["content"]).strip()
+                break
 
     audio_b64: str | None = None
     if speak and coach_text:

@@ -13,6 +13,7 @@ from typing import Any
 from app import crm, enrich as enrich_mod, llm, planner, predict
 from app.config import STAGES
 from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
+from app.llm import clean_transcript
 from app.models import CoachTurn, ExtractedCustomer
 
 STAGE_RANK: dict[str, int] = {
@@ -1085,6 +1086,19 @@ _GENERIC_COMPANY_CATEGORY = frozenset(
 )
 
 
+_HONORIFIC_TOKENS = frozenset(
+    {"mr", "mrs", "ms", "miss", "dr", "prof", "shri", "sri", "smt", "shrimati"}
+)
+_FILLER_WORD_RE = re.compile(rf"^{llm._FILLER_TOKEN_CORE}$", re.IGNORECASE)
+
+
+def _is_filler_word(token: str) -> bool:
+    cleaned = re.sub(r"[^a-zA-Z-]", "", (token or "")).lower()
+    if not cleaned or cleaned == "uh-huh":
+        return False
+    return bool(_FILLER_WORD_RE.fullmatch(cleaned))
+
+
 def _format_company_casing(raw_company: str) -> str:
     tokens = raw_company.split()
     out: list[str] = []
@@ -1099,9 +1113,33 @@ def _format_company_casing(raw_company: str) -> str:
     return " ".join(out)
 
 
+def _sanitize_company_name(raw_company: str | None) -> str | None:
+    """Strip any filler tokens from an extracted company name; return None if invalid."""
+    if not raw_company:
+        return None
+    words = [
+        w.strip(" .,;:\"'")
+        for w in raw_company.strip().split()
+        if w.strip(" .,;:\"'") and not _is_filler_word(w)
+    ]
+    if not words:
+        return None
+    norm_words = [re.sub(r"[^a-z0-9]", "", w.lower()) for w in words]
+    norm_words = [w for w in norm_words if w]
+    if not norm_words:
+        return None
+    if len(norm_words) == 1 and (
+        norm_words[0] in _NON_COMPANY_WORDS or norm_words[0] in _HONORIFIC_TOKENS
+    ):
+        return None
+    if all(w in _NON_COMPANY_WORDS or w in _HONORIFIC_TOKENS for w in norm_words):
+        return None
+    return _format_company_casing(" ".join(words))
+
+
 def _extract_company_from_message(msg: str) -> str | None:
     """Extract a company name from mid-conversation statements like 'He is from Metalab Solutions and he is the CEO.'"""
-    text = (msg or "").strip()
+    text = clean_transcript(msg or "")
     if not text:
         return None
 
@@ -1142,27 +1180,32 @@ def _extract_company_from_message(msg: str) -> str | None:
         if not tail:
             continue
 
-        words = tail.split()
-        if len(words) > 6:
+        words = [w for w in tail.split() if not _is_filler_word(w)]
+        if not words or len(words) > 6:
             continue
         norm_words = [re.sub(r"[^a-z0-9]", "", w.lower()) for w in words]
         norm_words = [w for w in norm_words if w]
         if not norm_words:
             continue
-        if len(norm_words) == 1 and norm_words[0] in _NON_COMPANY_WORDS:
+        if len(norm_words) == 1 and (
+            norm_words[0] in _NON_COMPANY_WORDS or norm_words[0] in _HONORIFIC_TOKENS
+        ):
             continue
-        if all(w in _NON_COMPANY_WORDS for w in norm_words):
+        if all(w in _NON_COMPANY_WORDS or w in _HONORIFIC_TOKENS for w in norm_words):
             continue
 
         has_suffix = any(w in _BUSINESS_SUFFIXES for w in norm_words)
         cap_count = sum(1 for w in words if w[:1].isupper())
+        sanitized = _sanitize_company_name(" ".join(words))
+        if not sanitized:
+            continue
 
         if is_explicit:
             if has_suffix or cap_count >= 1:
-                return _format_company_casing(tail)
+                return sanitized
         else:
             if has_suffix or (len(words) >= 2 and cap_count >= 2):
-                return _format_company_casing(tail)
+                return sanitized
 
     return None
 
@@ -1175,14 +1218,55 @@ def _cap_person_token(tok: str) -> str:
     return tok
 
 
+def _sanitize_person_name(raw_name: str | None) -> str | None:
+    """Strip leading honorifics (Mr., Mrs., Ms., Shri, Smt, ...) and filler words from a person name."""
+    if not raw_name:
+        return None
+    raw_tokens = [t.strip(" .,;:\"'") for t in raw_name.strip().split()]
+    tokens = [t for t in raw_tokens if t and not _is_filler_word(t)]
+    while tokens and tokens[0].lower().rstrip(".") in _HONORIFIC_TOKENS:
+        tokens.pop(0)
+    tokens = [t for t in tokens if t.lower().rstrip(".") not in _HONORIFIC_TOKENS]
+    if not tokens:
+        return None
+
+    first = tokens[0]
+    first_low = first.lower()
+    if (
+        len(first) < 2
+        or first_low in _PERSON_STOPWORDS
+        or first_low in _BUSINESS_SUFFIXES
+        or _is_filler_word(first)
+    ):
+        return None
+
+    if len(tokens) >= 2:
+        sec = tokens[1]
+        sec_low = sec.lower()
+        if sec_low == "ji":
+            return f"{_cap_person_token(first)} ji"
+        if (
+            len(sec) >= 2
+            and sec_low not in _PERSON_SECOND_STOPWORDS
+            and sec_low not in _PERSON_STOPWORDS
+            and sec_low not in _BUSINESS_SUFFIXES
+            and not _is_filler_word(sec)
+        ):
+            return f"{_cap_person_token(first)} {_cap_person_token(sec)}"
+
+    return _cap_person_token(first)
+
+
 def _extract_person_name_from_message(msg: str) -> str | None:
-    """Extract contact person name from phrases like 'I met Manu ji yesterday' or 'spoke to Manuj'."""
-    text = (msg or "").strip()
+    """Extract contact person name from phrases like 'I met Manu ji yesterday' or 'I met uh Mr. Rakesh yesterday'."""
+    text = clean_transcript(msg or "")
     if not text:
         return None
     m = re.search(
         r"\b(?:met|meet|spoke\s+(?:with|to)|talked\s+(?:with|to)|called|visited|speaking\s+(?:with|to)|talking\s+(?:with|to)|meeting\s+with)\s+"
-        r"(?:with\s+)?(?:mr\.?\s+|ms\.?\s+|mrs\.?\s+|dr\.?\s+)?"
+        r"(?:with\s+)?"
+        rf"(?:(?:{llm._FILLER_TOKEN_CORE})[,\s]+)*"
+        r"(?:(?:mr|mrs|ms|miss|dr|prof|shri|sri|smt|shrimati)\.?\s+)*"
         r"([A-Za-z][a-zA-Z]{1,20})(?:\s+([A-Za-z][a-zA-Z]{1,20}))?",
         text,
         flags=re.IGNORECASE,
@@ -1191,23 +1275,23 @@ def _extract_person_name_from_message(msg: str) -> str | None:
         return None
 
     first = m.group(1).strip(" .,;")
-    if first.lower() in _PERSON_STOPWORDS or first.lower() in _BUSINESS_SUFFIXES:
-        return None
-
     second = (m.group(2) or "").strip(" .,;")
+    candidate = first
     if second:
         sec_low = second.lower()
         if sec_low == "ji":
-            return f"{_cap_person_token(first)} ji"
-        if (
+            candidate = f"{first} ji"
+        elif (
             second[:1].isupper()
             and sec_low not in _PERSON_SECOND_STOPWORDS
             and sec_low not in _PERSON_STOPWORDS
             and sec_low not in _BUSINESS_SUFFIXES
+            and sec_low.rstrip(".") not in _HONORIFIC_TOKENS
+            and not _is_filler_word(second)
         ):
-            return f"{_cap_person_token(first)} {_cap_person_token(second)}"
+            candidate = f"{first} {second}"
 
-    return _cap_person_token(first)
+    return _sanitize_person_name(candidate)
 
 
 def _company_similarity_keys(name: str | None) -> tuple[str, set[str], str]:
@@ -1311,11 +1395,13 @@ def _insert_prospect_account(
 
 _NEW_PROSPECT_RE = re.compile(
     r"(?i:\b(?:met|spoke\s+(?:with|to)|talked\s+(?:with|to)|called|meeting\s+with|new\s+(?:client|prospect|lead|customer)|prospect)\s+)"
+    r"(?:(?i:mr|mrs|ms|miss|dr|prof|shri|sri|smt|shrimati)\.?\s+)*"
     r"([A-Z][a-z]+(?:\s+(?:ji|[A-Z][a-z]+)){0,2})\s+(?i:at|from|of)\s+"
     r"([A-Z][A-Za-z0-9&.\-]*(?:\s+[A-Z][A-Za-z0-9&.\-]*){0,3})"
 )
 _NEW_PROSPECT_LOWER_RE = re.compile(
     r"\b(?:met|spoke\s+(?:with|to)|talked\s+(?:with|to)|called|meeting\s+with)\s+"
+    r"(?:(?:mr|mrs|ms|miss|dr|prof|shri|sri|smt|shrimati)\.?\s+)*"
     r"([a-z]+(?:\s+[a-z]+){0,2})\s+(?:at|from|of)\s+"
     r"([a-z0-9][a-z0-9&.\-]*(?:\s+[a-z0-9&.\-]*){0,3}?)(?=\s+(?:today|yesterday|this|last|about|regarding|for|and|who|he|she|they|wants|said|needs)\b|[.,;!?]|$)",
     re.IGNORECASE,
@@ -1334,7 +1420,7 @@ def _try_create_prospect_from_message(
     prior_rep_messages: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """When a rep talks about a brand-new person/company in a blank session, create the CRM account automatically."""
-    msg = (message or "").strip()
+    msg = clean_transcript(message or "")
     if not msg:
         return None
     name: str | None = None
@@ -1343,21 +1429,25 @@ def _try_create_prospect_from_message(
     m = _NEW_PROSPECT_RE.search(msg)
     if m:
         raw_person = m.group(1).strip(" .,;")
-        name = " ".join(_cap_person_token(t) for t in raw_person.split())
-        company = m.group(2).strip(" .,;")
+        company = _sanitize_company_name(m.group(2).strip(" .,;"))
+        name = _sanitize_person_name(raw_person)
+        if company and not name:
+            name = f"{company} Contact"
     else:
         m_low = _NEW_PROSPECT_LOWER_RE.search(msg)
         if m_low:
             cand_name = m_low.group(1).strip(" .,;")
             cand_comp = m_low.group(2).strip(" .,;")
             if cand_name.lower() not in _PERSON_STOPWORDS and len(cand_comp) >= 2:
-                name = " ".join(_cap_person_token(t) for t in cand_name.split())
-                company = _format_company_casing(cand_comp)
+                company = _sanitize_company_name(cand_comp)
+                name = _sanitize_person_name(cand_name)
+                if company and not name:
+                    name = f"{company} Contact"
         if not name or not company:
             m2 = _COMPANY_ONLY_RE.search(msg)
             if m2:
-                cand = m2.group(1).strip(" .,;")
-                if cand.lower() not in _NON_COMPANY_WORDS:
+                cand = _sanitize_company_name(m2.group(1).strip(" .,;"))
+                if cand:
                     company = cand
                     for candidate_msg in [msg, *(prior_rep_messages or [])]:
                         extracted_p = _extract_person_name_from_message(candidate_msg)
@@ -1583,12 +1673,69 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
     )
 
 
+def _echo_token_set(text: str | None) -> set[str]:
+    if not text:
+        return set()
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _jaccard_similarity(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    union = a | b
+    if not union:
+        return 0.0
+    return len(a & b) / len(union)
+
+
+def _is_coach_echo(
+    clean_msg: str,
+    last_coach_content: str | None,
+    last_coach_question: str | None = None,
+) -> bool:
+    """Return True when clean_msg (>= 4 words) echoes the last coach message/question (Jaccard >= 0.85)."""
+    if len(clean_msg.split()) < 4:
+        return False
+    rep_tokens = _echo_token_set(clean_msg)
+    if len(rep_tokens) < 3:
+        return False
+
+    candidates: list[str] = []
+    if last_coach_content:
+        candidates.append(last_coach_content)
+        if "?" in last_coach_content:
+            sents = [
+                s.strip()
+                for s in llm._split_sentences_preserving_abbrevs(last_coach_content)
+                if s.strip()
+            ]
+            if sents and sents[-1].endswith("?"):
+                candidates.append(sents[-1])
+    if last_coach_question:
+        candidates.append(last_coach_question)
+
+    for cand in candidates:
+        if len(cand.split()) < 4:
+            continue
+        if _jaccard_similarity(rep_tokens, _echo_token_set(cand)) >= 0.85:
+            return True
+    return False
+
+
 def reply(session_id: str, message: str) -> dict[str, Any]:
     """Process a rep message in an existing coach session and return updated state."""
-    clean_msg = (message or "").strip()
-    if not clean_msg:
+    raw_msg = (message or "").strip()
+    if not raw_msg:
         raise ValueError("Message cannot be empty.")
 
+    clean_msg = clean_transcript(raw_msg)
+    if not clean_msg:
+        existing_payload = get_session(session_id)
+        existing_payload["ack_only"] = True
+        existing_payload["conversation_state"] = "listening_for_rep"
+        return existing_payload
+
+    echo_detected = False
     with get_conn() as conn:
         sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
         if not sess:
@@ -1625,6 +1772,21 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
                         pass
                 if prev_coach_reply is not None and prev_meta:
                     break
+
+        if _is_coach_echo(
+            clean_msg,
+            prev_coach_reply,
+            str(prev_meta["next_question"]) if prev_meta.get("next_question") else None,
+        ):
+            echo_detected = True
+
+    if echo_detected:
+        existing_payload = get_session(session_id)
+        existing_payload["ack_only"] = True
+        existing_payload["conversation_state"] = "listening_for_rep"
+        return existing_payload
+
+    with get_conn() as conn:
 
         if not last_asked_slot and prev_meta.get("next_slot"):
             last_asked_slot = str(prev_meta["next_slot"])
@@ -2153,7 +2315,13 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
     slots = session_payload.get("slots") or {}
     notes_obj = session_payload.get("notes") or {}
     msgs = session_payload.get("messages") or []
-    rep_utterances = [m["content"].strip() for m in msgs if m.get("role") == "rep" and m.get("content")]
+    rep_utterances = [
+        cleaned
+        for m in msgs
+        if m.get("role") == "rep" and m.get("content")
+        for cleaned in (clean_transcript(str(m["content"])),)
+        if cleaned
+    ]
     transcript_text = " | ".join(rep_utterances) if rep_utterances else "[AI Agent conversation]"
 
     ts = now_iso()
@@ -2247,8 +2415,8 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
         if slots.get("stage"):
             summary_parts.append(f"Stage: {slots['stage']}")
 
-        dm_name = (cust.get("name") or "").strip()
-        dm_role = (slot_role or (cust.get("title") or "").strip())
+        dm_name = clean_transcript((cust.get("name") or "").strip())
+        dm_role = clean_transcript(slot_role or (cust.get("title") or "").strip())
         if dm_role == "Decision Maker":
             dm_role = ""
         if slots.get("decision_maker") is True:
@@ -2264,47 +2432,59 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
             summary_parts.append(f"Role: {dm_role}")
 
         if slots.get("industry"):
-            summary_parts.append(f"Industry: {slots['industry']}")
+            ind_clean = clean_transcript(str(slots["industry"])) or str(slots["industry"]).strip()
+            summary_parts.append(f"Industry: {ind_clean}")
 
         emp_for_note = slot_emp or cust.get("employees")
         if emp_for_note:
             summary_parts.append(f"Employees: {int(emp_for_note)}")
 
-        if slots.get("amount") and slots.get("budget") and str(slots["budget"]) != str(slots["amount"]):
-            summary_parts.append(f"Budget: INR {int(slots['amount']):,} ({slots['budget']})")
+        budget_clean = clean_transcript(str(slots["budget"])) if slots.get("budget") else ""
+        if slots.get("amount") and budget_clean and budget_clean != str(slots["amount"]):
+            summary_parts.append(f"Budget: INR {int(slots['amount']):,} ({budget_clean})")
         elif slots.get("amount"):
             summary_parts.append(f"Budget: INR {int(slots['amount']):,}")
-        elif slots.get("budget"):
-            summary_parts.append(f"Budget: {slots['budget']}")
+        elif budget_clean:
+            summary_parts.append(f"Budget: {budget_clean}")
 
         if slots.get("timeline"):
-            summary_parts.append(f"Timeline: {slots['timeline']}")
+            tl_clean = clean_transcript(str(slots["timeline"]))
+            if tl_clean:
+                summary_parts.append(f"Timeline: {tl_clean}")
         if slots.get("competitor") and str(slots["competitor"]).lower() != "none":
-            summary_parts.append(f"Competitor: {slots['competitor']}")
+            comp_clean = clean_transcript(str(slots["competitor"]))
+            if comp_clean:
+                summary_parts.append(f"Competitor: {comp_clean}")
         elif slots.get("competitor") and str(slots["competitor"]).lower() == "none":
             summary_parts.append("Competitor: none")
         if slots.get("pain"):
-            summary_parts.append(f"Pain: {slots['pain']}")
-        if slots.get("next_step"):
-            summary_parts.append(f"Next step: {slots['next_step']}")
+            pain_clean = clean_transcript(str(slots["pain"]))
+            if pain_clean:
+                summary_parts.append(f"Pain: {pain_clean}")
+        next_step_clean = clean_transcript(str(slots["next_step"])) if slots.get("next_step") else ""
+        if next_step_clean:
+            summary_parts.append(f"Next step: {next_step_clean}")
 
-        private_summary = (notes_obj.get("private_notes") or "").strip()
+        private_summary = clean_transcript((notes_obj.get("private_notes") or "").strip())
+        acct_label = clean_transcript(cust.get("company") or cust.get("name") or "") or (
+            cust.get("company") or cust.get("name")
+        )
         if summary_parts and private_summary:
             note_body = (
-                f"AI Conversation Sync ({cust.get('company') or cust.get('name')}): "
+                f"AI Conversation Sync ({acct_label}): "
                 + " · ".join(summary_parts)
                 + f". Private notes: {private_summary}"
             )
         elif summary_parts:
             note_body = (
-                f"AI Conversation Sync ({cust.get('company') or cust.get('name')}): "
+                f"AI Conversation Sync ({acct_label}): "
                 + " · ".join(summary_parts)
                 + "."
             )
         elif private_summary:
             note_body = private_summary
         else:
-            note_body = f"Conversation synced with {cust.get('name')} ({cust.get('company')})."
+            note_body = f"Conversation synced with {dm_name or cust.get('name')} ({acct_label})."
 
         # 3. Upsert deal (only store total `amount` when set — never store a per-employee rate as deal amount)
         already_synced_deal = bool(prev_synced.get("deal_id"))
@@ -2323,7 +2503,7 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                 new_dm = 0
             else:
                 new_dm = 1 if deal.get("decision_maker") else 0
-            new_next = slots.get("next_step") or deal.get("next_step")
+            new_next = next_step_clean or deal.get("next_step")
             base_touches = int(deal.get("touches") or 1)
             new_touches = base_touches if already_synced_deal else (base_touches + 1)
             won_val = 1 if new_stage == "won" else (0 if new_stage == "lost" else deal.get("won"))
@@ -2376,7 +2556,7 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                     new_comp,
                     new_dm,
                     ts,
-                    slots.get("next_step") or None,
+                    next_step_clean or None,
                     note_body,
                 ),
             )
@@ -2417,7 +2597,7 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
 
         # 5. Idempotent open activity for next_step
         activity_id: int | None = None
-        next_step = (slots.get("next_step") or "").strip()
+        next_step = next_step_clean
         if next_step:
             existing_act = conn.execute(
                 "SELECT id FROM activities WHERE deal_id = ? AND title = ? AND status = 'open' LIMIT 1",
