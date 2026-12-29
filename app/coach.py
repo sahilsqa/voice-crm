@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from difflib import SequenceMatcher
 import hashlib
+import inspect
 import json
+import logging
 import re
 import uuid
 from datetime import datetime
 from typing import Any
 
 from app import crm, enrich as enrich_mod, llm, planner, predict
-from app.config import STAGES
+from app.config import STAGES, get_fallback_api_key
 from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
 from app.llm import clean_transcript
 from app.models import CoachTurn, ExtractedCustomer
+
+logger = logging.getLogger("groundvoice.coach")
+_DEFAULT_STREAM_COACH_TURN = llm.stream_coach_turn
+_DEFAULT_STREAM_STRUCTURED = llm.stream_structured
 
 STAGE_RANK: dict[str, int] = {
     "won": 5,
@@ -28,6 +35,7 @@ STAGE_RANK: dict[str, int] = {
 
 SLOT_KEYS: tuple[str, ...] = (
     "decision_maker",
+    "decision_maker_name",
     "budget",
     "timeline",
     "competitor",
@@ -203,6 +211,7 @@ def _init_slots(customer: dict[str, Any] | None, deal: dict[str, Any] | None) ->
 
     return {
         "decision_maker": dm,
+        "decision_maker_name": None,
         "budget": budget,
         "timeline": None,
         "competitor": competitor,
@@ -251,6 +260,10 @@ def _normalize_slot_updates(
                     merged["decision_maker"] = False
             elif isinstance(val, int):
                 merged["decision_maker"] = bool(val)
+        elif key == "decision_maker_name":
+            norm_dm_name = llm.normalize_decision_maker_name(str(val))
+            if norm_dm_name:
+                merged["decision_maker_name"] = norm_dm_name
         elif key == "amount":
             try:
                 amt = int(str(val).replace(",", "").strip())
@@ -704,7 +717,7 @@ def _build_coach_prompt(
     notes_txt = " | ".join(n.get("body", "") for n in recent_notes[:3]) or (deal or {}).get("last_note") or "None"
     enr_summary = (enrichment or {}).get("summary") or "None"
     history_lines = "\n".join(
-        f"- {m['role']}: {m['content']}" for m in recent_messages[-6:]
+        f"- {m['role']}: {m['content']}" for m in recent_messages[-4:]
     ) or "None yet"
     prev_coach_replies = [
         m["content"] for m in recent_messages if m.get("role") == "coach" and m.get("content")
@@ -742,7 +755,7 @@ SUGGESTED_NEXT_QUESTION: {suggested_next_question or ""}
 Rules:
 1. Sound like a sharp colleague on a call, not a form. Never start with "Noted", "Got it", "Okay", or "Thanks" — and never use the word "noted" at all.
 2. Never invent customer facts not in CRM, enrichment, or the rep's messages.
-3. Extract any new deal facts from REP_MESSAGE into `slot_updates` (allowed keys: decision_maker, budget, timeline, competitor, pain, next_step, industry, amount, stage, role, employees). If REP_MESSAGE states a per-employee or monthly rate, put that phrase in `budget` and leave `amount` null until a total amount is stated.
+3. Extract any new deal facts from REP_MESSAGE into `slot_updates` (allowed keys: decision_maker, decision_maker_name, budget, timeline, competitor, pain, next_step, industry, amount, stage, role, employees). If the rep names the person who signs off, put the plain name in `decision_maker_name` and set `decision_maker` true. If REP_MESSAGE states a per-employee or monthly rate, put that phrase in `budget` and leave `amount` null until a total amount is stated.
 4. React to the specific fact the rep just gave (a name, a number, a date, a concern) in your own words — do not copy the rep's sentence back. Vary your openers and sentence shapes between turns and never repeat PREVIOUS_COACH_REPLIES.
 5. Never ask a question that appears in ASKED_QUESTIONS, and never ask about a slot already filled in CURRENT_SLOTS_JSON.
 6. Keep `reply` to 1-2 short sentences (<= 30 words). When REP_IS_CONTINUING is true, give a brief 1-4 word acknowledgement (no "noted"), set `next_question` to null, and still extract `slot_updates`.
@@ -812,16 +825,19 @@ def _build_session_payload(
     asked_slots: dict[str, int] | None = None,
     last_asked_slot: str | None = None,
 ) -> dict[str, Any]:
+    normalized_slots = dict(slots)
+    for k in SLOT_KEYS:
+        normalized_slots.setdefault(k, None)
     conv_state = conversation_state or _compute_conversation_state(
-        slots, customer, deal, continuing=ack_only, asked_slots=asked_slots
+        normalized_slots, customer, deal, continuing=ack_only, asked_slots=asked_slots
     )
     return {
         "session_id": session_id,
         "rep": rep,
         "customer": _format_customer_card(customer),
         "deal": _format_deal_card(deal),
-        "stage": slots.get("stage") or (deal.get("stage") if deal else None),
-        "slots": slots,
+        "stage": normalized_slots.get("stage") or (deal.get("stage") if deal else None),
+        "slots": normalized_slots,
         "conversion": conversion,
         "prediction": conversion,
         "next_question": next_question,
@@ -1839,6 +1855,22 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             if matched_cust is not None:
                 customer_id = int(matched_cust["id"])
 
+        if customer_id is None:
+            # Prospect fallback: never leave a call without a CRM account to sync into
+            _cust_fb, _created_fb = _prospect_fallback_if_needed(
+                conn,
+                session_id,
+                sess.get("rep") or "Priya",
+                None,
+                clean_msg,
+                prior_rep_msgs,
+                provisional_slots,
+                len([m for m in existing_msgs if m.get("role") == "rep"]) + 1,
+            )
+            if _cust_fb is not None:
+                customer_id = int(_cust_fb["id"])
+                created_new_prospect = True
+
         cust, deal, recent_notes, enrichment = _load_customer_context(conn, customer_id, deal_id)
         if deal is not None and deal_id is None:
             deal_id = int(deal["id"])
@@ -1923,6 +1955,14 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
 
         # Merge LLM slot updates on top of deterministic extraction
         final_slots = _normalize_slot_updates(provisional_slots, turn.slot_updates)
+        # Rename a placeholder prospect to the captured decision maker's name.
+        if cust is not None and final_slots.get("decision_maker_name"):
+            dm_capture = str(final_slots["decision_maker_name"])
+            cur_cname = str(cust.get("name") or "")
+            if cur_cname == "" or cur_cname == "New prospect" or cur_cname.endswith(" Contact"):
+                with get_conn() as conn:
+                    conn.execute("UPDATE customers SET name = ? WHERE id = ?", (dm_capture, int(cust["id"])))
+                cust["name"] = dm_capture
         final_conv = _score_conversion(final_slots, cust, deal, prev_probability=prev_prob)
         final_proof = get_proof_points(
             final_slots.get("industry") or (cust.get("industry") if cust else None),
@@ -2077,6 +2117,495 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         }
 
     return payload
+
+
+
+# ----------------------------------------------------------------------------
+# Streaming reply support (reply/stream) + prospect fallback
+# ----------------------------------------------------------------------------
+
+_STREAM_SENT_SPLIT_RE = re.compile(r"(?<=[.!?।])\s+")
+_HAS_SIGNAL_SLOTS = (
+    "decision_maker",
+    "decision_maker_name",
+    "employees",
+    "budget",
+    "amount",
+    "timeline",
+    "competitor",
+    "pain",
+    "next_step",
+)
+
+
+def _split_reply_for_stream(text: str) -> list[str]:
+    """Split a reply into speakable sentences (tiny trailing fragments merged into the previous sentence)."""
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if not cleaned:
+        return []
+    raw_parts = [part.strip() for part in _STREAM_SENT_SPLIT_RE.split(cleaned) if part.strip()]
+    out: list[str] = []
+    for part in raw_parts:
+        if out and len(part.split()) <= 2 and not part.endswith(("?", "!")) and not out[-1].endswith("?"):
+            out[-1] = f"{out[-1]} {part}".strip()
+        else:
+            out.append(part)
+    return out
+
+
+def _prospect_fallback_if_needed(
+    conn: Any,
+    session_id: str,
+    session_rep: str,
+    cust: dict[str, Any] | None,
+    clean_msg: str,
+    prior_rep_msgs: list[str],
+    slots: dict[str, Any],
+    n_rep_msgs: int,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Ensure every call has a CRM account: create a prospect when the rep never named a company."""
+    if cust is not None:
+        return cust, False
+    dm_name = str(slots.get("decision_maker_name") or "").strip() or None
+    has_signal = any(slots.get(k) not in (None, "", [], {}) for k in _HAS_SIGNAL_SLOTS)
+    if not has_signal and n_rep_msgs < 2:
+        return cust, False
+
+    person: str | None = None
+    for candidate_msg in [clean_msg, *reversed(prior_rep_msgs)]:
+        person = _extract_person_name_from_message(candidate_msg)
+        if person:
+            break
+    fallback_name = person or dm_name or "New prospect"
+    created = _insert_prospect_account(
+        conn,
+        name=fallback_name,
+        company="Unnamed account",
+        rep=session_rep,
+        note_snippet=clean_msg,
+        slots=slots,
+    )
+    if dm_name and fallback_name == dm_name:
+        created["name"] = dm_name
+    return created, True
+
+
+def _stream_preamble(session_id: str, message: str) -> tuple[str | None, dict[str, Any]]:
+    """Shared guards for reply_stream(): cleanup, echo guard, session existence.
+
+    Returns (clean_msg_or_None_when_no_stored_turn_should_happen, meta).
+    """
+    raw_msg = (message or "").strip()
+    if not raw_msg:
+        return None, {"reason": "empty"}
+    clean_msg = clean_transcript(raw_msg)
+    if not clean_msg:
+        return None, {"reason": "filler_only"}
+    with get_conn() as conn:
+        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if not sess:
+            raise LookupError(f"Coach session {session_id} not found")
+        prev_coach: str | None = None
+        prev_q: str | None = None
+        for m in rows_to_dicts(
+            conn.execute(
+                "SELECT role, content, payload FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
+                (session_id,),
+            ).fetchall()
+        ):
+            if m["role"] == "coach":
+                if m.get("content"):
+                    prev_coach = str(m["content"])
+                if m.get("payload"):
+                    try:
+                        prev_meta = json.loads(m["payload"])
+                        if prev_meta.get("next_question"):
+                            prev_q = str(prev_meta["next_question"])
+                    except Exception:
+                        pass
+    if _is_coach_echo(clean_msg, prev_coach, prev_q):
+        return None, {"reason": "echo"}
+    return clean_msg, {}
+
+
+def _finalize_stream_turn(
+    session_id: str,
+    clean_msg: str,
+    turn: CoachTurn,
+    engine: str,
+) -> dict[str, Any]:
+    """Apply a validated LLM turn exactly like reply() does and return the updated session payload."""
+    with get_conn() as conn:
+        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if not sess:
+            raise LookupError(f"Coach session {session_id} not found")
+
+        customer_id = sess.get("customer_id")
+        deal_id = sess.get("deal_id")
+        slots = json.loads(sess.get("slots") or "{}")
+        prev_prob = sess.get("last_probability")
+        scheduled = json.loads(sess["scheduled"]) if sess.get("scheduled") else None
+        asked_slots: dict[str, int] = json.loads(sess.get("asked_slots") or "{}")
+        last_asked_slot: str | None = sess.get("last_asked_slot")
+        synced_state: dict[str, Any] | None = (
+            json.loads(sess["synced_state"]) if sess.get("synced_state") else None
+        )
+        existing_msgs = rows_to_dicts(
+            conn.execute(
+                "SELECT role, content, payload, created_at FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
+                (session_id,),
+            ).fetchall()
+        )
+
+    prev_meta: dict[str, Any] = {}
+    prev_coach_reply: str | None = None
+    for m in reversed(existing_msgs):
+        if m["role"] == "coach":
+            if prev_coach_reply is None and m.get("content"):
+                prev_coach_reply = str(m["content"])
+            if not prev_meta and m.get("payload"):
+                try:
+                    prev_meta = json.loads(m["payload"])
+                except Exception:
+                    pass
+            if prev_coach_reply is not None and prev_meta:
+                break
+    if not last_asked_slot and prev_meta.get("next_slot"):
+        last_asked_slot = str(prev_meta["next_slot"])
+
+    prior_rep_msgs = [
+        str(m["content"]) for m in reversed(existing_msgs) if m.get("role") == "rep" and m.get("content")
+    ]
+
+    with get_conn() as conn:
+        det_updates = llm._extract_coach_slot_updates(clean_msg, slots, last_asked_slot=last_asked_slot)
+        provisional_slots = _normalize_slot_updates(slots, det_updates)
+
+        cust, deal, recent_notes, enrichment = _load_customer_context(conn, customer_id, deal_id)
+        if deal is not None and deal_id is None:
+            deal_id = int(deal["id"])
+        if customer_id is None:
+            _cust_fb, _created_fb = _prospect_fallback_if_needed(
+                conn,
+                session_id,
+                sess.get("rep") or "Priya",
+                cust,
+                clean_msg,
+                prior_rep_msgs,
+                provisional_slots,
+                len([m for m in existing_msgs if m.get("role") == "rep"]) + 1,
+            )
+            if _cust_fb is not None:
+                cust, deal, recent_notes, enrichment = _load_customer_context(
+                    conn, int(_cust_fb["id"]), deal_id
+                )
+                if deal is not None:
+                    deal_id = int(deal["id"])
+                if provisional_slots.get("stage") is None:
+                    provisional_slots["stage"] = deal.get("stage") if deal else "qualified"
+
+    best_windows = best_time(deal, cust)
+    earlier_questions = _collect_asked_questions(existing_msgs)
+    seen_norm_qs = {_normalize_question(q) for q in earlier_questions if _normalize_question(q)}
+
+    final_slots = _normalize_slot_updates(provisional_slots, turn.slot_updates)
+    # A prospect created above may have been given the decision maker name after the fact.
+    if cust is not None and final_slots.get("decision_maker_name"):
+        dm_name = str(final_slots["decision_maker_name"])
+        if str(cust.get("name") or "").endswith("Contact") or str(cust.get("name")) in ("New prospect", ""):
+            with get_conn() as conn:
+                conn.execute("UPDATE customers SET name = ? WHERE id = ?", (dm_name, int(cust["id"])))
+            cust["name"] = dm_name
+
+    final_conv = _score_conversion(final_slots, cust, deal, prev_probability=prev_prob)
+    final_proof = get_proof_points(
+        final_slots.get("industry") or (cust.get("industry") if cust else None),
+        exclude_customer_id=int(cust["id"]) if cust else None,
+    )
+    final_next_slot, final_suggested_q = _pick_next_question(
+        final_slots, cust, deal, asked_slots=asked_slots
+    )
+
+    llm_next_q = (turn.next_question or "").strip() or None
+    if not final_suggested_q:
+        raw_next_q = None
+    elif llm_next_q and _normalize_question(llm_next_q) not in seen_norm_qs:
+        raw_next_q = llm_next_q
+    elif _normalize_question(final_suggested_q) not in seen_norm_qs:
+        raw_next_q = final_suggested_q
+    else:
+        raw_next_q = None
+
+    if turn.reply and "?" in turn.reply:
+        sentences = [sg.strip() for sg in re.split(r"(?<=[.!?])\s+", turn.reply.strip()) if sg.strip()]
+        if sentences and sentences[-1].endswith("?") and _normalize_question(sentences[-1]) in seen_norm_qs:
+            prefix_sents = sentences[:-1]
+            if raw_next_q:
+                turn.reply = (" ".join(prefix_sents) + " " + raw_next_q).strip()
+            elif prefix_sents:
+                turn.reply = " ".join(prefix_sents)
+
+    reply_text, final_next_q, notes_obj = _clamp_turn_fields(turn, raw_next_q)
+    reply_text = _post_check_coach_reply(reply_text, prev_coach_reply, clean_msg, ack_only=False)
+    emitted_slot = final_next_slot if (final_next_q and final_next_slot) else None
+    if emitted_slot:
+        asked_slots[emitted_slot] = int(asked_slots.get(emitted_slot, 0) or 0) + 1
+    new_last_asked_slot = emitted_slot
+    conv_state = _compute_conversation_state(final_slots, cust, deal, continuing=False, asked_slots=asked_slots)
+
+    ts = now_iso()
+    turn_meta = {
+        "notes": notes_obj,
+        "conversion": final_conv,
+        "next_question": final_next_q,
+        "next_slot": emitted_slot,
+        "ack_only": False,
+        "conversation_state": conv_state,
+        "engine": engine,
+    }
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO coach_messages (session_id, role, content, payload, created_at) VALUES (?, 'rep', ?, NULL, ?)",
+            (session_id, clean_msg, ts),
+        )
+        conn.execute(
+            "INSERT INTO coach_messages (session_id, role, content, payload, created_at) VALUES (?, 'coach', ?, ?, ?)",
+            (session_id, reply_text, json.dumps(turn_meta), ts),
+        )
+        conn.execute(
+            """
+            UPDATE coach_sessions
+            SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
+                asked_slots = ?, last_asked_slot = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                int(cust["id"]) if cust else None,
+                int(deal["id"]) if deal else None,
+                json.dumps(final_slots),
+                final_conv["probability"],
+                json.dumps(asked_slots),
+                new_last_asked_slot,
+                ts,
+                session_id,
+            ),
+        )
+
+    all_msgs = existing_msgs + [
+        {"role": "rep", "content": clean_msg, "created_at": ts},
+        {"role": "coach", "content": reply_text, "created_at": ts},
+    ]
+    payload = _build_session_payload(
+        session_id=session_id,
+        rep=sess.get("rep") or "Priya",
+        customer=cust,
+        deal=deal,
+        slots=final_slots,
+        conversion=final_conv,
+        next_question=final_next_q,
+        best_windows=best_windows,
+        proof=final_proof,
+        notes_obj=notes_obj,
+        messages=all_msgs,
+        scheduled=scheduled,
+        engine=engine,
+        ack_only=False,
+        conversation_state=conv_state,
+        asked_slots=asked_slots,
+        last_asked_slot=new_last_asked_slot,
+    )
+    prev_synced_slots = (synced_state or {}).get("slots")
+    if cust is not None and (conv_state == "brief_complete" or final_slots != prev_synced_slots):
+        sync_res = sync_to_crm(session_id)
+        synced_sess = sync_res.get("session") or {}
+        if synced_sess.get("customer"):
+            payload["customer"] = synced_sess["customer"]
+        if synced_sess.get("deal"):
+            payload["deal"] = synced_sess["deal"]
+        payload["synced"] = {
+            "ok": True,
+            "written": sync_res.get("written") or [],
+            "deal_id": sync_res.get("deal_id"),
+            "note_id": sync_res.get("note_id"),
+            "activity_id": sync_res.get("activity_id"),
+        }
+    return payload
+
+
+def _build_coach_turn_prompt(session_id: str, clean_msg: str) -> str:
+    """Rebuild the exact prompt reply() would send for this message (state is unchanged since the last turn)."""
+    with get_conn() as conn:
+        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if not sess:
+            raise LookupError(f"Coach session {session_id} not found")
+        slots = json.loads(sess.get("slots") or "{}")
+        prev_prob = sess.get("last_probability")
+        asked_slots: dict[str, int] = json.loads(sess.get("asked_slots") or "{}")
+        last_asked_slot: str | None = sess.get("last_asked_slot")
+        existing_msgs = rows_to_dicts(
+            conn.execute(
+                "SELECT role, content, payload, created_at FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
+                (session_id,),
+            ).fetchall()
+        )
+        prev_meta: dict[str, Any] = {}
+        for m in reversed(existing_msgs):
+            if m["role"] == "coach" and m.get("payload"):
+                try:
+                    prev_meta = json.loads(m["payload"])
+                    break
+                except Exception:
+                    pass
+        if not last_asked_slot and prev_meta.get("next_slot"):
+            last_asked_slot = str(prev_meta["next_slot"])
+        det_updates = llm._extract_coach_slot_updates(clean_msg, slots, last_asked_slot=last_asked_slot)
+        provisional_slots = _normalize_slot_updates(slots, det_updates)
+        cust, deal, recent_notes, enrichment = _load_customer_context(
+            conn, sess.get("customer_id"), sess.get("deal_id")
+        )
+        if cust is None:
+            # Match/create the account now so the prompt carries the customer card and to avoid
+            # a second classification pass in _finalize_stream_turn.
+            matched = _try_match_customer_from_message(conn, clean_msg)
+            if matched is None:
+                comp = _extract_company_from_message(clean_msg)
+                if comp:
+                    matched = _fuzzy_match_customer_by_company(conn, comp)
+                    if matched is None:
+                        person_name = _extract_person_name_from_message(clean_msg)
+                        matched = _insert_prospect_account(
+                            conn,
+                            name=person_name or f"{comp} Contact",
+                            company=comp,
+                            rep=sess.get("rep") or "Priya",
+                            note_snippet=clean_msg,
+                            slots=provisional_slots,
+                        )
+            if matched is None:
+                matched = _try_create_prospect_from_message(
+                    conn,
+                    clean_msg,
+                    sess.get("rep") or "Priya",
+                    slots=provisional_slots,
+                    prior_rep_messages=[
+                        str(m["content"])
+                        for m in reversed(existing_msgs)
+                        if m.get("role") == "rep" and m.get("content")
+                    ],
+                )
+            if matched is not None:
+                conn.execute("UPDATE coach_sessions SET customer_id = ? WHERE id = ?", (int(matched["id"]), session_id))
+                cust, deal, recent_notes, enrichment = _load_customer_context(
+                    conn, int(matched["id"]), deal.get("id") if deal else None
+                )
+                if deal is not None and not sess.get("deal_id"):
+                    conn.execute("UPDATE coach_sessions SET deal_id = ? WHERE id = ?", (int(deal["id"]), session_id))
+
+    provisional_conv = _score_conversion(provisional_slots, cust, deal, prev_probability=prev_prob)
+    best_windows = best_time(deal, cust)
+    proof = get_proof_points(
+        provisional_slots.get("industry") or (cust.get("industry") if cust else None),
+        exclude_customer_id=int(cust["id"]) if cust else None,
+    )
+    earlier_questions = _collect_asked_questions(existing_msgs)
+    provisional_next_slot, suggested_q = _pick_next_question(
+        provisional_slots, cust, deal, asked_slots=asked_slots
+    )
+    return _build_coach_prompt(
+        customer=cust,
+        deal=deal,
+        slots=provisional_slots,
+        conversion=provisional_conv,
+        best_windows=best_windows,
+        proof=proof,
+        recent_notes=recent_notes,
+        enrichment=enrichment,
+        recent_messages=existing_msgs,
+        rep_message=clean_msg,
+        suggested_next_question=suggested_q,
+        rep_is_continuing=False,
+        next_slot=provisional_next_slot,
+        asked_questions=earlier_questions,
+        last_asked_slot=last_asked_slot,
+    )
+
+
+def reply_stream(session_id: str, message: str) -> Iterator[dict[str, Any]]:
+    """Stream a coach turn: yields {"type": "sentence", "text": ...} then {"type": "session", "session": payload}.
+
+    Same state, persistence and auto-sync as reply(); only the LLM call is streamed so the client can
+    start speaking the first sentence early. Falls back to reply() for ack-only turns and without an LLM key.
+    """
+    clean_msg, meta = _stream_preamble(session_id, message)
+    if clean_msg is None:
+        session_payload = get_session(session_id)
+        session_payload["ack_only"] = True
+        session_payload["conversation_state"] = "listening_for_rep"
+        yield {"type": "session", "session": session_payload}
+        return
+
+    if _is_continuing(clean_msg) or not get_fallback_api_key():
+        payload = reply(session_id, message)
+        if not payload.get("ack_only"):
+            msgs = payload.get("messages") or []
+            last_coach = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "coach"), "")
+            for sent in _split_reply_for_stream(last_coach):
+                yield {"type": "sentence", "text": sent}
+        yield {"type": "session", "session": payload}
+        return
+
+    streamer = getattr(llm, "stream_coach_turn", None)
+    if not callable(streamer):
+        payload = reply(session_id, message)
+        msgs = payload.get("messages") or []
+        last_coach = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "coach"), "")
+        for sent in _split_reply_for_stream(last_coach):
+            yield {"type": "sentence", "text": sent}
+        yield {"type": "session", "session": payload}
+        return
+
+    prompt = _build_coach_turn_prompt(session_id, clean_msg)
+    emitted: list[str] = []
+    turn_raw: dict[str, Any] | None = None
+    engine_name = llm._fallback_engine_name()
+    try:
+        for ev in streamer(prompt):
+            etype = ev.get("type")
+            if etype == "sentence":
+                txt = str(ev.get("text") or "").strip()
+                if txt:
+                    emitted.append(txt)
+                    yield {"type": "sentence", "text": txt}
+            elif etype == "turn":
+                turn_raw = ev.get("turn")
+                engine_name = ev.get("engine") or engine_name
+    except Exception as exc:  # stream failed before completing -> non-streaming fallback
+        logger.warning("stream_coach_turn failed (%s); falling back to /reply path", exc.__class__.__name__)
+        payload = reply(session_id, message)
+        if not payload.get("ack_only"):
+            msgs = payload.get("messages") or []
+            last_coach = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "coach"), "")
+            already = " ".join(emitted).strip()
+            full = _split_reply_for_stream(last_coach)
+            for sent in full:
+                if not already or sent not in already:
+                    yield {"type": "sentence", "text": sent}
+        yield {"type": "session", "session": payload}
+        return
+
+    if turn_raw is None:
+        payload = reply(session_id, message)
+        yield {"type": "session", "session": payload}
+        return
+
+    try:
+        turn = CoachTurn.model_validate(turn_raw)
+        payload = _finalize_stream_turn(session_id, clean_msg, turn, engine_name)
+    except Exception as exc:
+        logger.warning("stream finalize failed (%s); falling back to reply()", exc.__class__.__name__)
+        payload = reply(session_id, message)
+
+    yield {"type": "session", "session": payload}
 
 
 def get_session(session_id: str) -> dict[str, Any]:
@@ -2415,7 +2944,11 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
         if slots.get("stage"):
             summary_parts.append(f"Stage: {slots['stage']}")
 
-        dm_name = clean_transcript((cust.get("name") or "").strip())
+        dm_name = clean_transcript((slots.get("decision_maker_name") or "").strip()) or ""
+        if not dm_name:
+            c_name = clean_transcript((cust.get("name") or "").strip())
+            if c_name and c_name.lower() not in ("new prospect", "unnamed account contact") and not c_name.endswith(" Contact"):
+                dm_name = c_name
         dm_role = clean_transcript(slot_role or (cust.get("title") or "").strip())
         if dm_role == "Decision Maker":
             dm_role = ""

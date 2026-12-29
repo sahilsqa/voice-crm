@@ -383,6 +383,30 @@ def coach_reply(session_id: str, req: CoachReplyRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/coach/{session_id}/reply/stream")
+def coach_reply_stream(session_id: str, req: CoachReplyRequest) -> Any:
+    """NDJSON stream of a coach turn: sentence events (for early TTS) then the final session payload."""
+    # Validate first so a missing session is a clean 404 (not a broken stream).
+    try:
+        coach.get_session(session_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    def _gen() -> Any:
+        try:
+            for ev in coach.reply_stream(session_id=session_id, message=req.message):
+                yield json.dumps(ev, ensure_ascii=False) + "\n"
+        except Exception as exc:  # never leave the client without a terminal event
+            logger.warning("reply_stream failed for %s: %s", session_id, exc)
+            yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
+
+    return StreamingResponse(
+        _gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/api/coach/{session_id}/voice")
 async def coach_voice_turn(
     session_id: str,

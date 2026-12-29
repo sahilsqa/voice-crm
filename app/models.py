@@ -131,7 +131,13 @@ class ConfirmPlanRequest(BaseModel):
 
 
 class CoachTurn(BaseModel):
-    slot_updates: dict[str, str | int | bool | None] = Field(default_factory=dict)
+    slot_updates: dict[str, str | int | bool | None] = Field(
+        default_factory=dict,
+        description=(
+            "Extracted deal slot updates; allowed keys: decision_maker, decision_maker_name, "
+            "budget, timeline, competitor, pain, next_step, industry, amount, stage, role, employees."
+        ),
+    )
     reply: str
     next_question: str | None = None
     talking_points: list[str] = Field(default_factory=list)
