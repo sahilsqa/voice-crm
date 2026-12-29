@@ -1564,10 +1564,32 @@
     startLiveVoiceCall(callToken);
   }
 
+  function syncCoachOnCallEnd() {
+    const session = state.coachSession;
+    if (!session || !session.session_id) return;
+    if (state.coachLastSyncedId === session.session_id) return;
+    fetch(`/api/coach/${encodeURIComponent(session.session_id)}/sync-crm`, { method: "POST" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (res && res.ok) {
+          state.coachLastSyncedId = session.session_id;
+          refreshStatsSilent();
+          loadDashboard();
+          loadCrmOverview();
+        }
+      })
+      .catch(() => {});
+  }
+
   function endCoachCall(opts) {
     const showEndedToast = Boolean(opts && opts.showEndedToast);
     const durationText = getCallElapsedFormatted();
     const wasActive = state.coachVoice.active;
+    try {
+      syncCoachOnCallEnd();
+    } catch (_e) {
+      // ignore sync errors on teardown
+    }
     try {
       stopCoachVoice();
     } catch (err) {
@@ -1999,25 +2021,41 @@
     cv.abortController = controller;
 
     let updated = null;
+    let streamedSentences = 0;
     try {
-      updated = await apiJson(
-        `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/reply`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: finalText }),
-          signal: controller.signal,
-        }
-      );
+      const res = await streamCoachReply(finalText, token, controller);
+      updated = res.session;
+      streamedSentences = res.streamedSentences;
     } catch (err) {
       if (cv.abortController === controller) cv.abortController = null;
       if (err && err.name === "AbortError") return;
       if (!cv.active || token !== cv.turnToken) return;
-      showToast((err && err.message) || "Could not get coach reply.", true);
-      cv.phase = cv.muted ? "muted" : "listening";
-      cv.analyser = cv.muted ? null : cv.micAnalyser;
-      syncCoachVoiceUi();
-      return;
+      if (!err || !/stream_http_/.test(String(err.message || ""))) {
+        // network failure mid-stream -> try the plain endpoint once
+        try {
+          updated = await apiJson(
+            `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/reply`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ message: finalText }),
+              signal: controller.signal,
+            }
+          );
+          streamedSentences = 0;
+        } catch (err2) {
+          if (err2 && err2.name === "AbortError") return;
+          updated = null;
+        }
+      }
+      if (!updated) {
+        if (!cv.active || token !== cv.turnToken) return;
+        showToast((err && err.message) || "Could not get coach reply.", true);
+        cv.phase = cv.muted ? "muted" : "listening";
+        cv.analyser = cv.muted ? null : cv.micAnalyser;
+        syncCoachVoiceUi();
+        return;
+      }
     }
 
     if (cv.abortController === controller) cv.abortController = null;
@@ -2065,6 +2103,10 @@
       return;
     }
 
+    if (streamedSentences > 0) {
+      // Already spoken from the stream — the player finishes the turn itself (finishCoachSpeakingTurn)
+      return;
+    }
     await playCoachReplySentences(coachText, token);
   }
 
@@ -2102,6 +2144,213 @@
         startUploadVoiceTurn();
       }
     }, delayMs);
+  }
+
+
+  // ---- streaming reply playback (first sentence speaks as soon as it streams in) ----
+  function parseCoachStreamLines(buf) {
+    const events = [];
+    let idx = 0;
+    while (true) {
+      const nl = buf.indexOf("\n", idx);
+      if (nl === -1) break;
+      const line = buf.slice(idx, nl).trim();
+      idx = nl + 1;
+      if (!line) continue;
+      try {
+        events.push(JSON.parse(line));
+      } catch (_e) {
+        // ignore partial/corrupt line
+      }
+    }
+    return { events, rest: buf.slice(idx) };
+  }
+
+  /**
+   * Speak sentences from a growing queue as they arrive.
+   * Returns { push(text), end(), fail() } — sentences are queued and played strictly in order.
+   */
+  function createStreamingPlayer(token) {
+    const cv = state.coachVoice;
+    const queue = [];
+    let idx = 0;
+    let finished = false;
+    let ended = false;
+    let started = false;
+    let currentAudio = null;
+
+    function tryNext() {
+      if (finished || ended) return;
+      if (!cv.active || token !== cv.turnToken) {
+        finished = true;
+        return;
+      }
+      if (currentAudio) return; // something is already playing
+      if (!queue.length) {
+        if (ended) finishCoachSpeakingTurn(token);
+        return;
+      }
+      const sentence = queue.shift();
+      const myIdx = idx;
+      idx += 1;
+      const audio = createPreloadedAudio(sentence, myIdx);
+      currentAudio = audio;
+      cv.preloadedAudio = null;
+      cv.audioEl = audio;
+      started = true;
+
+      disconnectPlaybackAnalyser();
+      const playbackCtx = getSharedPlaybackAudioCtx();
+      cv.waveFallback = true;
+      if (playbackCtx) {
+        try {
+          const src = playbackCtx.createMediaElementSource(audio);
+          const analyser = playbackCtx.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          analyser.connect(playbackCtx.destination);
+          cv.playbackSource = src;
+          cv.playbackAnalyser = analyser;
+          cv.analyser = analyser;
+          cv.waveFallback = false;
+        } catch (_e) {
+          cv.analyser = null;
+          cv.waveFallback = true;
+        }
+      }
+
+      audio.onplaying = () => {
+        if (!cv.active || token !== cv.turnToken || cv.audioEl !== audio) return;
+        if (cv.muted) {
+          stopCoachAudioPlayback();
+          cv.phase = "muted";
+          syncCoachVoiceUi();
+          return;
+        }
+        if (playbackCtx && playbackCtx.state === "suspended" && typeof playbackCtx.resume === "function") {
+          playbackCtx.resume().catch(() => {});
+        }
+        cv.phase = "speaking";
+        syncCoachVoiceUi();
+      };
+
+      audio.onended = () => {
+        if (cv.audioEl === audio) {
+          disconnectPlaybackAnalyser();
+          cleanupAudioElement(audio);
+          cv.audioEl = null;
+        }
+        if (currentAudio === audio) currentAudio = null;
+        if (!cv.active || token !== cv.turnToken) {
+          stopCoachAudioPlayback();
+          return;
+        }
+        if (cv.muted) {
+          stopCoachAudioPlayback();
+          cv.phase = "muted";
+          syncCoachVoiceUi();
+          return;
+        }
+        tryNext();
+      };
+
+      audio.onerror = () => {
+        stopCoachAudioPlayback();
+        if (currentAudio === audio) currentAudio = null;
+        if (!cv.active || token !== cv.turnToken) return;
+        if (myIdx === 0 && !started) {
+          endCoachCall();
+          showToast("Voice reply unavailable — continuing in text");
+        } else {
+          tryNext();
+        }
+      };
+
+      Promise.resolve()
+        .then(() => audio.play())
+        .catch((err) => {
+          if (!cv.active || token !== cv.turnToken || cv.audioEl !== audio) return;
+          stopCoachAudioPlayback();
+          if (currentAudio === audio) currentAudio = null;
+          if (err && err.name === "AbortError") return;
+          if (err && err.name === "NotAllowedError") {
+            showToast((err && err.message) || "Audio playback blocked.", true);
+            finishCoachSpeakingTurn(token);
+          } else if (queue.length) {
+            tryNext();
+          } else {
+            finishCoachSpeakingTurn(token);
+          }
+        });
+    }
+
+    return {
+      push(text) {
+        const parts = splitSentences(text);
+        if (!parts.length) return;
+        parts.forEach((p) => queue.push(p));
+        if (!currentAudio && !finished && !ended) tryNext();
+      },
+      end() {
+        ended = true;
+        if (!currentAudio) tryNext();
+      },
+      cancel() {
+        finished = true;
+        queue.length = 0;
+      },
+      get started() {
+        return started;
+      },
+    };
+  }
+
+  async function streamCoachReply(finalText, token, controller) {
+    const resp = await fetch(
+      `/api/coach/${encodeURIComponent(state.coachSession.session_id)}/reply/stream`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+        body: JSON.stringify({ message: finalText }),
+        signal: controller.signal,
+      }
+    );
+    if (!resp.ok || !resp.body) {
+      throw new Error(`stream_http_${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let session = null;
+    let player = null;
+    let streamedSentences = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const { events, rest } = parseCoachStreamLines(buf);
+      buf = rest;
+      for (const ev of events) {
+        if (!ev || typeof ev !== "object") continue;
+        if (ev.type === "sentence" && ev.text) {
+          streamedSentences += 1;
+          if (!player) player = createStreamingPlayer(token);
+          player.push(String(ev.text));
+        } else if (ev.type === "session" && ev.session) {
+          session = ev.session;
+        }
+      }
+    }
+    if (buf.trim()) {
+      try {
+        const ev = JSON.parse(buf.trim());
+        if (ev && ev.type === "session" && ev.session) session = ev.session;
+      } catch (_e) {
+        // ignore
+      }
+    }
+    if (player) player.end();
+    return { session, streamedSentences };
   }
 
   async function playCoachReplySentences(coachText, token) {

@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Iterable, Iterator
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
@@ -79,29 +80,43 @@ def _validate_output(
     return data
 
 
-def _call_openai_compatible(
+def _build_openai_chat_payload(
     prompt: str,
     schema: type[BaseModel] | dict[str, Any],
-    api_key: str,
+    *,
+    max_tokens: int = 400,
+    stream: bool = False,
 ) -> dict[str, Any]:
-    base_url = get_fallback_base_url()
-    endpoint = f"{base_url}/chat/completions"
     json_schema = _schema_to_json(schema)
     system_msg = (
         "You are a precise JSON extraction engine for an Indian B2B sales CRM (Mera.work, an employee monitoring solution). "
         "Return ONLY valid JSON conforming strictly to this JSON schema:\n"
         + json.dumps(json_schema)
     )
-    payload = {
+    payload: dict[str, Any] = {
         "model": get_fallback_model(),
         "messages": [
             {"role": "system", "content": system_msg},
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.1,
-        "max_tokens": 400,
+        "max_tokens": int(max_tokens),
         "response_format": {"type": "json_object"},
     }
+    if stream:
+        payload["stream"] = True
+    return payload
+
+
+def _call_openai_compatible(
+    prompt: str,
+    schema: type[BaseModel] | dict[str, Any],
+    api_key: str,
+    max_tokens: int = 400,
+) -> dict[str, Any]:
+    base_url = get_fallback_base_url()
+    endpoint = f"{base_url}/chat/completions"
+    payload = _build_openai_chat_payload(prompt, schema, max_tokens=max_tokens, stream=False)
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -113,6 +128,45 @@ def _call_openai_compatible(
     content = body["choices"][0]["message"]["content"]
     parsed = json.loads(_strip_json_fences(content))
     return _validate_output(parsed, schema)
+
+
+def stream_structured(
+    prompt: str,
+    schema: type[BaseModel] | dict[str, Any],
+    api_key: str,
+    max_tokens: int = 220,
+) -> Iterator[str]:
+    """Stream content deltas from an OpenAI-compatible `/chat/completions` SSE response."""
+    if not api_key:
+        raise ValueError("Missing API key for streaming LLM request.")
+    base_url = get_fallback_base_url()
+    endpoint = f"{base_url}/chat/completions"
+    payload = _build_openai_chat_payload(prompt, schema, max_tokens=max_tokens, stream=True)
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    with httpx.Client(timeout=25.0) as client:
+        with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+            resp.raise_for_status()
+            for raw_line in resp.iter_lines():
+                line = (raw_line or "").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices")
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                content = delta.get("content")
+                if content:
+                    yield str(content)
 
 
 # --- Deterministic rule-based local fallback (used when no API keys are configured) ---
@@ -191,9 +245,9 @@ def _parse_inr_amount(text: str) -> int | None:
         if digits.isdigit():
             return int(digits)
 
-    # Match plain number followed by plan/deal/worth/annual/per year
+    # Match plain number followed by optional currency and plan/deal/worth/annual/per year
     m_ctx = re.search(
-        r"\b(\d{1,3}(?:,\d{2,3})+|\d{4,8})\s+(?:annual|annually|a\s+year|per\s+year|yearly|per\s+annum|monthly|plan|package|deal|quote|proposal|total)\b",
+        r"\b(\d{1,3}(?:,\d{2,3})+|\d{4,8})(?:\s*(?:₹|rs\.?|inr|rupees))?\s+(?:annual|annually|a\s+year|per\s+year|yearly|per\s+annum|monthly|plan|package|deal|quote|proposal|total)\b",
         text,
         re.IGNORECASE,
     )
@@ -288,8 +342,8 @@ def _local_extract_plan(prompt: str) -> dict[str, Any]:
     # 4. Competitor
     competitor: str | None = None
     comp_patterns = [
-        r"(?:talking\s+to|evaluating|speaking\s+with|comparing\s+with|looking\s+at|using|mentioned)\s+(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Tally)",
-        r"\b(Competitor\s+[A-Z0-9]+|Zoho\s+CRM|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt)\b",
+        r"(?:talking\s+to|evaluating|speaking\s+with|comparing\s+with|looking\s+at|using|mentioned)\s+(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Tally|Time\s*Champ|Time\s*Doctor|DeskTime|Hubstaff|ActivTrak|We360(?:\.ai)?|EmpMonitor|Teramind|Insightful)",
+        r"\b(Competitor\s+[A-Z0-9]+|Zoho\s+CRM|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Time\s*Champ|Time\s*Doctor|DeskTime|Hubstaff|ActivTrak)\b",
     ]
     for cp in comp_patterns:
         cm = re.search(cp, transcript, re.IGNORECASE)
@@ -612,6 +666,397 @@ def _parse_coach_budget(text: str, last_asked_slot: str | None = None) -> int | 
     return None
 
 
+_DM_HONORIFICS = frozenset(
+    {"mr", "mrs", "ms", "miss", "dr", "prof", "shri", "sri", "smt", "shrimati"}
+)
+
+_DM_NON_NAME_TOKENS = frozenset(
+    {
+        "he",
+        "him",
+        "his",
+        "himself",
+        "she",
+        "her",
+        "hers",
+        "herself",
+        "they",
+        "them",
+        "their",
+        "theirs",
+        "themselves",
+        "me",
+        "i",
+        "my",
+        "myself",
+        "we",
+        "us",
+        "our",
+        "ours",
+        "you",
+        "your",
+        "yours",
+        "it",
+        "its",
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "no",
+        "nope",
+        "not",
+        "none",
+        "null",
+        "true",
+        "false",
+        "confirmed",
+        "unknown",
+        "tbd",
+        "sure",
+        "correct",
+        "definitely",
+        "absolutely",
+        "only",
+        "also",
+        "actually",
+        "basically",
+        "someone",
+        "somebody",
+        "anyone",
+        "nobody",
+        "else",
+        "owner",
+        "founder",
+        "cofounder",
+        "co-founder",
+        "director",
+        "ceo",
+        "cto",
+        "cfo",
+        "coo",
+        "md",
+        "vp",
+        "partner",
+        "boss",
+        "proprietor",
+        "manager",
+        "head",
+        "management",
+        "decision",
+        "maker",
+        "client",
+        "customer",
+        "prospect",
+        "lead",
+        "contact",
+        "account",
+        "company",
+        "team",
+        "staff",
+        "employees",
+        "employee",
+        "budget",
+        "timeline",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "next",
+        "this",
+        "last",
+        "week",
+        "month",
+        "year",
+        "mera",
+        "mira",
+        "work",
+        "inr",
+        "rs",
+    }
+)
+
+_DM_TRAILING_STOP_TOKENS = frozenset(
+    {
+        "and",
+        "or",
+        "but",
+        "is",
+        "are",
+        "was",
+        "were",
+        "will",
+        "who",
+        "only",
+        "himself",
+        "herself",
+        "at",
+        "from",
+        "of",
+        "in",
+        "on",
+        "for",
+        "with",
+        "to",
+        "signs",
+        "sign",
+        "signed",
+        "decides",
+        "decide",
+        "approves",
+        "approve",
+        "approved",
+        "takes",
+        "makes",
+        "has",
+        "have",
+        "wants",
+    }
+)
+
+_KNOWN_COMPETITORS_RE = re.compile(
+    r"\b(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|"
+    r"Tally|Vyapar|Odoo|Hubstaff|Time\s*Champ|Time\s*Doctor|DeskTime|ActivTrak|We360(?:\.ai)?|"
+    r"EmpMonitor|Teramind|Insightful|Kickidler|Workpuls|Monitask|Trackabi|Clockify|Toggl)\b",
+    re.IGNORECASE,
+)
+
+_COMPETITOR_STOPWORDS = frozenset(
+    {
+        "mera",
+        "mera.work",
+        "merawork",
+        "mira",
+        "mirawork",
+        "us",
+        "our",
+        "anyone",
+        "anybody",
+        "someone",
+        "nobody",
+        "none",
+        "nothing",
+        "other",
+        "others",
+        "options",
+        "tools",
+        "tool",
+        "software",
+        "solutions",
+        "vendors",
+        "them",
+        "it",
+        "this",
+        "that",
+    }
+)
+
+
+def _cap_dm_token(token: str) -> str:
+    if token.lower() == "ji":
+        return "ji"
+    return token[:1].upper() + token[1:].lower()
+
+
+def normalize_decision_maker_name(raw_name: str | None) -> str | None:
+    """Normalise a candidate decision-maker person name: strip honorifics, capitalise, reject pronouns."""
+    if not raw_name:
+        return None
+    cleaned = str(raw_name).strip(" \t\r\n.,;!?:\"'()[]")
+    if not cleaned:
+        return None
+
+    # Strip leading conversational wrappers
+    cleaned = re.sub(
+        r"^(?:(?:yes|yeah|yep|yup|actually|sorry|correction|well|so|uh+|um+|hmm+)[,\s]+)+",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
+    cleaned = re.sub(
+        r"^(?:(?:the\s+)?decision[ -]?maker\s*(?:is|:)\s*|it(?:'s|\s+is)\s+|that(?:'s|\s+is)\s+|only\s+)+",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip(" .,;!?:\"'")
+    # Strip trailing confirmation clauses
+    cleaned = re.sub(
+        r"(?:\s*,?\s+and\s+(?:he|she)\s+is.*|\s+(?:only|himself|herself)\b.*)$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip(" .,;!?:\"'")
+
+    if not cleaned or re.search(r"\d", cleaned):
+        return None
+
+    raw_tokens = [t.strip(" .,;!?:\"'") for t in cleaned.split() if t.strip(" .,;!?:\"'")]
+    # Strip leading honorifics ("Mr.", "Mr", "Mrs.", "Ms.", "Shri", "Smt", ...)
+    while raw_tokens and raw_tokens[0].lower().rstrip(".") in _DM_HONORIFICS:
+        raw_tokens.pop(0)
+
+    name_tokens: list[str] = []
+    for tok in raw_tokens:
+        low_tok = tok.lower().rstrip(".")
+        if not low_tok:
+            continue
+        if low_tok in _DM_HONORIFICS:
+            continue
+        if low_tok in _DM_TRAILING_STOP_TOKENS:
+            break
+        if not re.fullmatch(r"[A-Za-z][A-Za-z'-]{0,24}", tok):
+            return None
+        name_tokens.append(tok)
+        if len(name_tokens) >= 3:
+            break
+
+    if not name_tokens:
+        return None
+
+    first_low = name_tokens[0].lower()
+    if (
+        len(first_low) < 2
+        or first_low in _DM_NON_NAME_TOKENS
+        or first_low in _WEEKDAYS
+        or first_low in _INDUSTRY_LABEL_MAP
+        or re.fullmatch(_FILLER_TOKEN_CORE, first_low, flags=re.IGNORECASE)
+    ):
+        return None
+
+    kept: list[str] = [_cap_dm_token(name_tokens[0])]
+    for extra in name_tokens[1:]:
+        ex_low = extra.lower()
+        if ex_low == "ji":
+            kept.append("ji")
+            break
+        if (
+            len(ex_low) < 2
+            or ex_low in _DM_NON_NAME_TOKENS
+            or ex_low in _WEEKDAYS
+            or ex_low in _INDUSTRY_LABEL_MAP
+            or re.fullmatch(_FILLER_TOKEN_CORE, ex_low, flags=re.IGNORECASE)
+        ):
+            break
+        kept.append(_cap_dm_token(extra))
+        if len(kept) >= 2:
+            break
+
+    return " ".join(kept)
+
+
+def _extract_decision_maker_name(
+    msg: str,
+    current_slots: dict[str, Any],
+    last_asked_slot: str | None,
+    *,
+    neg_dm: bool,
+) -> tuple[str | None, bool]:
+    """Return (decision_maker_name, implies_dm_true) from rep utterance."""
+    if neg_dm:
+        return None, False
+
+    honorific_pat = r"(?:(?:mr|mrs|ms|miss|dr|prof|shri|sri|smt|shrimati)\.?\s+)*"
+    name_core_pat = rf"({honorific_pat}[A-Za-z][a-zA-Z'-]{{1,20}}(?:\s+(?:ji|[A-Za-z][a-zA-Z'-]{{1,20}}))?)"
+
+    # 1. "<name> is the decision maker"
+    m_is_dm = re.search(
+        rf"(?:^|[.,;]\s*|\b(?:it(?:'s|\s+is)|and|actually)\s+){name_core_pat}\s+is\s+(?:also\s+)?(?:the\s+|a\s+|an\s+)?(?:sole\s+|final\s+|main\s+)?decision[ -]?maker\b",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_is_dm:
+        cand = normalize_decision_maker_name(m_is_dm.group(1))
+        if cand:
+            return cand, True
+
+    # 2. "the decision maker is <name>" / "decision maker: <name>" / "decision maker is Mr. Arvind only"
+    m_dm_is = re.search(
+        rf"\b(?:the\s+)?decision[ -]?maker\s*(?:is|:)\s*{name_core_pat}(?:\s+(?:only|himself|herself))?\b",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_dm_is:
+        cand = normalize_decision_maker_name(m_dm_is.group(1))
+        if cand:
+            return cand, True
+
+    # 3. "It's Mr. Arvind and he is [the one who signs off/decides/approves]"
+    m_and_he_is = re.search(
+        rf"(?:^|\b(?:it(?:'s|\s+is)|that(?:'s|\s+is))\s+){name_core_pat}\s*,?\s+and\s+(?:he|she)(?:'s|\s+is)(?:\s+the\s+one(?:\s+who\s+(?:signs?\s*off|decides?|approves?))?|\s*(?:[.!?,;]|$))",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_and_he_is:
+        cand = normalize_decision_maker_name(m_and_he_is.group(1))
+        if cand:
+            return cand, True
+
+    # 4. Preceding name + "(he|she) is the one who (signs off|decides|approves)" or "<name> is the one who signs off" / "<name> signs off"
+    m_preceding = re.search(
+        rf"{name_core_pat}[.,;\s]+(?:and\s+)?(?:he|she)(?:'s|\s+is)\s+the\s+one\s+who\s+(?:signs?\s*off|decides?|approves?)\b",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_preceding:
+        cand = normalize_decision_maker_name(m_preceding.group(1))
+        if cand:
+            return cand, True
+
+    m_direct_signoff = re.search(
+        rf"(?:^|[.,;]\s*|\b(?:it(?:'s|\s+is))\s+){name_core_pat}\s+(?:(?:himself|herself)\s+)?(?:is\s+the\s+one\s+who\s+)?(?:signs?\s*off|makes?\s+the\s+(?:final\s+)?decisions?|approves?\s+(?:the\s+(?:budget|rollout|deal|purchase)|this|it))\b",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_direct_signoff:
+        cand = normalize_decision_maker_name(m_direct_signoff.group(1))
+        if cand:
+            return cand, True
+
+    # 5. Correction phrase ("Actually it's Sunita" / "It's Sunita" when DM name already exists)
+    m_corr = re.match(
+        rf"^\s*(?:(?:actually|sorry|correction)[,\s]+)(?:it(?:'s|\s+is)\s+|the\s+decision[ -]?maker\s+is\s+)?{name_core_pat}\s*(?:only|himself|herself)?\s*[.!?]*\s*$",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_corr and not _KNOWN_COMP_GUARD(m_corr.group(1)):
+        cand = normalize_decision_maker_name(m_corr.group(1))
+        if cand:
+            return cand, True
+
+    if current_slots.get("decision_maker_name") or current_slots.get("decision_maker") is not None:
+        m_its_override = re.match(
+            rf"^\s*it(?:'s|\s+is)\s+{name_core_pat}\s*(?:only|himself|herself)?\s*[.!?]*\s*$",
+            msg,
+            re.IGNORECASE,
+        )
+        if m_its_override and not _KNOWN_COMP_GUARD(m_its_override.group(1)):
+            cand = normalize_decision_maker_name(m_its_override.group(1))
+            if cand:
+                return cand, True
+
+    # 6. Context-aware answer right after a decision_maker question
+    if last_asked_slot == "decision_maker":
+        clean_ans = msg.strip()
+        if not re.search(
+            r"^(?:no|nope)\b|\b(?:not\s+(?:him|her|them|really|sure|yet)|need(?:s)?\s+to\s+(?:check|ask|confirm)\s+with|someone\s+else)\b",
+            clean_ans,
+            re.IGNORECASE,
+        ):
+            m_ctx_name = re.match(
+                rf"^\s*(?:(?:yes|yeah|yep|yup|actually|well)[,\s]+)?(?:(?:it(?:'s|\s+is)|that(?:'s|\s+is)|only)\s+)?{name_core_pat}(?:\s+(?:only|himself|herself)|\s*,?\s+and\s+(?:he|she)\s+is)?\s*[.!?]*\s*$",
+                clean_ans,
+                re.IGNORECASE,
+            )
+            if m_ctx_name and not _KNOWN_COMP_GUARD(m_ctx_name.group(1)):
+                cand = normalize_decision_maker_name(m_ctx_name.group(1))
+                if cand:
+                    return cand, True
+
+    return None, False
+
+
+def _KNOWN_COMP_GUARD(text: str) -> bool:
+    return bool(_KNOWN_COMPETITORS_RE.search(text or ""))
+
+
 def _extract_coach_slot_updates(
     rep_message: str,
     current_slots: dict[str, Any],
@@ -623,7 +1068,7 @@ def _extract_coach_slot_updates(
     low = msg.lower()
     updates: dict[str, str | int | bool | None] = {}
 
-    # 1. Role & Decision maker
+    # 1. Role & Decision maker (and decision_maker_name)
     neg_dm = bool(
         re.search(
             r"\b(?:not\s+(?:the\s+)?(?:decision[ -]?maker|owner|founder|director|ceo|md)"
@@ -647,12 +1092,22 @@ def _extract_coach_slot_updates(
             if norm_r in _ROLE_MAP:
                 updates["role"] = _ROLE_MAP[norm_r]
 
+    dm_name, dm_from_name = _extract_decision_maker_name(
+        msg,
+        current_slots,
+        last_asked_slot,
+        neg_dm=neg_dm,
+    )
+    if dm_name:
+        updates["decision_maker_name"] = dm_name
+
     if neg_dm:
         updates["decision_maker"] = False
-    elif re.search(
+    elif dm_from_name or re.search(
         r"\b(?:he|she|they)(?:'s|'re|\s+is|\s+are)\s+(?:also\s+)?(?:the\s+|a\s+|an\s+)?(?:sole\s+|final\s+|main\s+)?"
         r"(?:decision[ -]?maker|owner|co-?founder|founder|director|ceo|cto|md|managing\s+director|managing\s+partner|partner|boss|proprietor)\b"
         r"|\b(?:he|she|they)\s+(?:also\s+|will\s+)?(?:takes?|makes?|take|make)\s+the\s+(?:final\s+)?decisions?\b"
+        r"|\b(?:he|she)\s+is\s+the\s+one\s+who\s+(?:signs?\s*off|decides?|approves?)\b"
         r"|\bdecision[ -]?maker\s*(?:is|:)\s*(?!not\b|no\b|none\b|unknown\b|tbd\b)[a-z]{2,}\b"
         r"|\b(owner|founder|partner|director|proprietor|md|ceo|cto|decision[ -]?maker|boss)\b.*\b(sign(?:s)?\s*off|approv\w*|decid\w*|confirm\w*|yes|on\s*board|join\w*|involved|himself|herself)\b"
         r"|\b(sign(?:s)?\s*off|approv\w*|authority)\b.*\b(owner|founder|partner|director|proprietor|md|ceo|cto|decision[ -]?maker)\b"
@@ -683,10 +1138,15 @@ def _extract_coach_slot_updates(
 
     # 1b. Employees / team size
     emp_m = (
-        re.search(r"\b(\d{1,5})\s+(?:employees?|staff|people|team\s+members?|users?|seats?)\b", low)
+        re.search(
+            r"\b(\d{1,5})\s+(?:of\s+(?:his|her|their|our|the)\s+)?(?:employees?|staff|people|team\s+members?|users?|seats?|workers?)\b",
+            low,
+        )
         or re.search(r"\bteam\s+(?:of|size(?:\s+is|\s+of|:)?)\s*(\d{1,5})\b", low)
         or re.search(r"\b(\d{1,5})\s*-\s*(?:strong|person|people|member|seat)\s+team\b", low)
     )
+    if not emp_m and last_asked_slot == "employees":
+        emp_m = re.match(r"^\s*(?:about|around|roughly|approx(?:imately)?|only|just)?\s*(\d{1,5})\s*[.!?]*\s*$", low)
     if emp_m:
         emp_n = int(emp_m.group(1))
         if 1 <= emp_n <= 99999:
@@ -742,15 +1202,21 @@ def _extract_coach_slot_updates(
     if re.search(r"\b(no\s+competitor|not\s+evaluating\s+anyone|only\s+looking\s+at\s+(?:us|mera\.work|mera)|none\s+other)\b", low):
         updates["competitor"] = "none"
     else:
-        comp_m = re.search(
-            r"\b(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Tally|Vyapar|Odoo|Hubstaff|Time\s*Doctor|DeskTime|ActivTrak)\b",
-            msg,
-            re.IGNORECASE,
-        )
+        comp_m = _KNOWN_COMPETITORS_RE.search(msg)
         if comp_m:
             updates["competitor"] = comp_m.group(1).strip()
-        elif last_asked_slot == "competitor" and re.match(r"^(?:no|none|nope|nobody|no\s+one|nothing)[.!?]*$", low):
-            updates["competitor"] = "none"
+        else:
+            eval_m = re.search(
+                r"\b(?:evaluating|comparing(?:\s+with)?|looking\s+at|switching\s+from|currently\s+using)\s+"
+                r"([A-Z][A-Za-z0-9.]+(?:\s+[A-Z][A-Za-z0-9.]+){0,2})\b",
+                msg,
+            )
+            if eval_m:
+                cand_comp = eval_m.group(1).strip(" .,;")
+                if cand_comp and cand_comp.lower() not in _COMPETITOR_STOPWORDS:
+                    updates["competitor"] = cand_comp
+            elif last_asked_slot == "competitor" and re.match(r"^(?:no|none|nope|nobody|no\s+one|nothing)[.!?]*$", low):
+                updates["competitor"] = "none"
 
     # 5. Pain point (explicit pain keywords + monitoring/tracking/covert vocabulary)
     pain_m = re.search(
@@ -1256,7 +1722,10 @@ def _build_local_human_ack(
         else:
             fact_bits.append(f"speaking with the {slot_updates['role']}")
     elif slot_updates.get("decision_maker") is True:
-        fact_bits.append("that's the decision-maker sorted")
+        if slot_updates.get("decision_maker_name"):
+            fact_bits.append(f"{slot_updates['decision_maker_name']} signs off")
+        else:
+            fact_bits.append("that's the decision-maker sorted")
     elif slot_updates.get("decision_maker") is False:
         fact_bits.append("we'll need the final approver looped in")
 
@@ -1506,12 +1975,16 @@ def _local_fallback(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> di
     return _validate_output(raw, schema)
 
 
-def call_structured(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> dict[str, Any]:
+def call_structured(
+    prompt: str,
+    schema: type[BaseModel] | dict[str, Any],
+    max_tokens: int = 400,
+) -> dict[str, Any]:
     """Execute structured JSON generation via OpenAI-compatible provider -> local rules."""
     fallback_key = get_fallback_api_key()
     if fallback_key:
         try:
-            result = _call_openai_compatible(prompt, schema, fallback_key)
+            result = _call_openai_compatible(prompt, schema, fallback_key, max_tokens=max_tokens)
             set_last_engine(_fallback_engine_name())
             return result
         except Exception as exc:
@@ -1519,3 +1992,243 @@ def call_structured(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> di
 
     set_last_engine("local")
     return _local_fallback(prompt, schema)
+
+
+# --- Incremental JSON `reply` sentence extractor & streaming coach turn ---
+
+_REPLY_KEY_RE = re.compile(r'(?:^|[{,])\s*"reply"\s*:\s*"')
+_JSON_SIMPLE_ESCAPES: dict[str, str] = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+_REPLY_SENTENCE_BOUNDARY_RE = re.compile(r'([.!?।]+["\')\]]?)(\s+)')
+
+
+def _is_non_split_period(prefix: str, buf: str, after_ws_idx: int) -> tuple[bool, bool]:
+    """Return (skip_split, need_more_chars) for a single-period boundary."""
+    pw_m = re.search(r"([A-Za-z]+(?:\.[A-Za-z]+)*)$", prefix)
+    if not pw_m:
+        return False, False
+    pw_low = pw_m.group(1).lower()
+    if pw_low in _NON_SPLIT_ABBREVS:
+        return True, False
+    if pw_low in ("a.m", "p.m"):
+        if after_ws_idx >= len(buf):
+            return False, True
+        if buf[after_ws_idx].islower():
+            return True, False
+        return False, False
+    if len(pw_low) == 1 and not re.search(
+        r"\b(?:tier|competitor|option|phase|part|plan)\s+[A-Za-z]$",
+        prefix,
+        re.IGNORECASE,
+    ):
+        return True, False
+    return False, False
+
+
+def _drain_reply_sentences(buf: str, *, final: bool) -> tuple[list[str], str]:
+    """Split completed sentences out of `buf`, keeping unfinished trailing text."""
+    out: list[str] = []
+    start = 0
+    for m in _REPLY_SENTENCE_BOUNDARY_RE.finditer(buf):
+        punct_full = m.group(1)
+        punct_core = punct_full.rstrip("\"')\\]")
+        if punct_core == ".":
+            prefix = buf[start : m.start(1)]
+            skip, need_more = _is_non_split_period(prefix, buf, m.end(2))
+            if need_more and not final:
+                break
+            if skip:
+                continue
+        chunk = buf[start : m.end(1)].strip()
+        if chunk:
+            out.append(chunk)
+        start = m.end(2)
+
+    rem = buf[start:]
+    if final:
+        tail = rem.strip()
+        if tail:
+            out.append(tail)
+        return out, ""
+    return out, rem
+
+
+def split_reply_sentences(text: str) -> list[str]:
+    """Split a complete coach reply into speech sentences using the streaming boundary rules."""
+    if not text or not text.strip():
+        return []
+    sents, _ = _drain_reply_sentences(text.strip(), final=True)
+    return sents
+
+
+class IncrementalReplyExtractor:
+    """Incrementally extract and sentence-split the JSON `reply` string from streamed LLM deltas."""
+
+    def __init__(self) -> None:
+        self._raw_buf: str = ""
+        self._cursor: int = 0
+        self.found_reply: bool = False
+        self._reply_done: bool = False
+        self._flushed: bool = False
+        self._decoded_parts: list[str] = []
+        self._pending_buf: str = ""
+        self.sentences: list[str] = []
+
+    @property
+    def reply_text(self) -> str:
+        return "".join(self._decoded_parts)
+
+    def feed(self, delta: str) -> list[str]:
+        if not delta:
+            return []
+        self._raw_buf += delta
+
+        if not self.found_reply:
+            m = _REPLY_KEY_RE.search(self._raw_buf)
+            if not m:
+                return []
+            self.found_reply = True
+            self._cursor = m.end()
+
+        if not self._reply_done:
+            self._decode_available_string_chars()
+
+        if self._reply_done and not self._flushed:
+            self._flushed = True
+            emitted, self._pending_buf = _drain_reply_sentences(self._pending_buf, final=True)
+        elif not self._reply_done:
+            emitted, self._pending_buf = _drain_reply_sentences(self._pending_buf, final=False)
+        else:
+            emitted = []
+
+        if emitted:
+            self.sentences.extend(emitted)
+        return emitted
+
+    def finish(self) -> list[str]:
+        if not self.found_reply or self._flushed:
+            return []
+        self._flushed = True
+        emitted, self._pending_buf = _drain_reply_sentences(self._pending_buf, final=True)
+        if emitted:
+            self.sentences.extend(emitted)
+        return emitted
+
+    def _decode_available_string_chars(self) -> None:
+        buf = self._raw_buf
+        n = len(buf)
+        i = self._cursor
+        new_chars: list[str] = []
+
+        while i < n:
+            ch = buf[i]
+            if ch == '"':
+                i += 1
+                self._reply_done = True
+                break
+            if ch != "\\":
+                new_chars.append(ch)
+                i += 1
+                continue
+
+            # Escape sequence starting at i
+            if i + 1 >= n:
+                break
+            esc = buf[i + 1]
+            if esc in _JSON_SIMPLE_ESCAPES:
+                new_chars.append(_JSON_SIMPLE_ESCAPES[esc])
+                i += 2
+                continue
+            if esc == "u":
+                if i + 6 > n:
+                    break
+                hex_part = buf[i + 2 : i + 6]
+                try:
+                    code = int(hex_part, 16)
+                except ValueError:
+                    new_chars.append(hex_part)
+                    i += 6
+                    continue
+                if 0xD800 <= code <= 0xDBFF:
+                    # High surrogate: wait for possible low surrogate \uDC00..\uDFFF
+                    if i + 7 <= n and buf[i + 6] != "\\":
+                        new_chars.append(chr(code))
+                        i += 6
+                        continue
+                    if i + 8 <= n and buf[i + 6 : i + 8] != "\\u":
+                        new_chars.append(chr(code))
+                        i += 6
+                        continue
+                    if i + 12 > n:
+                        break
+                    low_hex = buf[i + 8 : i + 12]
+                    try:
+                        low_code = int(low_hex, 16)
+                    except ValueError:
+                        low_code = 0
+                    if 0xDC00 <= low_code <= 0xDFFF:
+                        cp = 0x10000 + ((code - 0xD800) << 10) + (low_code - 0xDC00)
+                        new_chars.append(chr(cp))
+                        i += 12
+                        continue
+                new_chars.append(chr(code))
+                i += 6
+                continue
+
+            new_chars.append(esc)
+            i += 2
+
+        self._cursor = i
+        if new_chars:
+            piece = "".join(new_chars)
+            self._decoded_parts.append(piece)
+            self._pending_buf += piece
+
+
+def extract_reply_sentences(deltas: Iterable[str]) -> Iterator[str]:
+    """Pure generator helper: consume streamed JSON deltas and yield complete `reply` sentences."""
+    extractor = IncrementalReplyExtractor()
+    for delta in deltas:
+        for sent in extractor.feed(delta):
+            yield sent
+    for sent in extractor.finish():
+        yield sent
+
+
+def stream_coach_turn(prompt: str) -> Iterator[dict[str, Any]]:
+    """Stream a `CoachTurn` from the LLM, yielding `sentence` events as `reply` arrives and `turn` at the end."""
+    from app.models import CoachTurn
+
+    api_key = get_fallback_api_key()
+    extractor = IncrementalReplyExtractor()
+    chunks: list[str] = []
+
+    for delta in stream_structured(prompt, CoachTurn, api_key, max_tokens=220):
+        chunks.append(delta)
+        for sent in extractor.feed(delta):
+            cleaned_sent = _clean_plain_text(sent)
+            if cleaned_sent:
+                yield {"type": "sentence", "text": cleaned_sent}
+
+    for sent in extractor.finish():
+        cleaned_sent = _clean_plain_text(sent)
+        if cleaned_sent:
+            yield {"type": "sentence", "text": cleaned_sent}
+
+    if not extractor.found_reply:
+        raise ValueError("Stream ended before JSON 'reply' field was found.")
+
+    full_raw = "".join(chunks)
+    parsed = json.loads(_strip_json_fences(full_raw))
+    validated = _validate_output(parsed, CoachTurn)
+    engine = _fallback_engine_name()
+    set_last_engine(engine)
+    yield {"type": "turn", "turn": validated, "engine": engine}
