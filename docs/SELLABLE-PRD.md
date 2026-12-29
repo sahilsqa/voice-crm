@@ -9,7 +9,7 @@
 
 **One-liner:** Voice-first CRM copilot that turns a field sales rep's 45-second post-meeting debrief into structured CRM updates, deal-gap coaching, win odds, and next-call prep—configured for any B2B product in 5 minutes.
 
-**Sellable definition (testable):** A B2B sales leader who has never met us lands on `groundvoice.in`, creates a workspace, enters their product profile, invites 3 reps, imports leads via CSV, completes a voice debrief with confirmed CRM sync, and pays via Razorpay within 14 days without founder intervention.
+**Sellable definition (testable):** A B2B sales leader who has never met us lands on `groundvoice.in`, creates a workspace, enters their product profile, invites 3 reps, imports leads via CSV, completes a voice debrief with confirmed CRM sync, and converts to a paid plan within 14 days without founder intervention (online payment deferred to Phase 2; early customers are invoiced manually and the operator sets the plan tier).
 
 - **ICP:** Indian B2B field-sales teams of 3–50 reps (SaaS, industrial distribution, medical/pharma equipment, building materials, logistics, commercial interiors, HR/ERP vendors) selling ₹15k–₹10L ACV deals where reps live on mobile and hate desktop CRM entry.
 - **Buyer vs. User:** **Buyer** is the Founder / VP Sales / Sales Manager (pays for pipeline visibility, faster rep onboarding, cleaner CRM data). **User** is the Field Sales Rep (uses hands-free voice debrief + pre-call coach on mobile; gets 4-minute CRM entry cut to 30 seconds).
@@ -256,6 +256,8 @@ First-time users must reach their **"aha" moment (first voice/text debrief → c
 
 ## 7. Billing & Packaging
 
+> **Decision (30 Dec 2026): online billing is deferred out of Phase 1.** Phase 1 ships the plan/pricing model, the trial clock, seat and usage limits, and an operator-set `plan_tier` (manual invoice / comp). Razorpay checkout, webhooks, GST invoicing and dunning move to Phase 2. The rest of this section stays as the target design for that phase.
+
 ### Pricing & Plan Tiers (INR, excl. 18% GST)
 
 Annual billing gives **20% off** (2 months free). **No permanent free tier**—live STT/TTS has non-zero per-minute COGS and free voice endpoints attract abuse. Instead: **14-day full-featured free trial** (no credit card upfront; capped at 3 seats, 30 captures, 45 live voice min, 25k TTS chars → worst-case trial COGS ₹95/workspace).
@@ -323,9 +325,9 @@ CREATE TABLE subscriptions (
 
 | ID | Priority | Phase | Requirement |
 |---|---|---|---|
-| `REQ-BILL-1` | P0 | P1 | Integrate Razorpay Subscriptions (`POST /api/billing/checkout`, `POST /api/billing/seats`, `POST /api/billing/cancel`, `POST /api/webhooks/razorpay`) with HMAC verification and idempotent `billing_events` log. |
-| `REQ-BILL-2` | P0 | P1 | Enforce 14-day trial window, automated Day 11/13 expiry emails, and read-only lock on expired/halted workspaces while preserving data export. |
-| `REQ-BILL-3` | P0 | P1 | Build Settings → Billing UI showing current plan, seat count, usage meters, upgrade/downgrade modal, GSTIN/billing address form, and downloadable GST invoice links. |
+| `REQ-BILL-1` | P0 | P2 | Integrate Razorpay Subscriptions (`POST /api/billing/checkout`, `POST /api/billing/seats`, `POST /api/billing/cancel`, `POST /api/webhooks/razorpay`) with HMAC verification and idempotent `billing_events` log. |
+| `REQ-BILL-2` | P0 | P2 | Enforce 14-day trial window, automated Day 11/13 expiry emails, and read-only lock on expired/halted workspaces while preserving data export. |
+| `REQ-BILL-3` | P0 | P2 | Build Settings → Billing UI showing current plan, seat count, usage meters, upgrade/downgrade modal, GSTIN/billing address form, and downloadable GST invoice links. |
 | `REQ-BILL-4` | P2 | P3 | Add Stripe adapter behind `app/billing_provider.py` for USD/non-INR international workspaces. |
 
 ---
@@ -504,8 +506,8 @@ Sized for **one developer + AI coding agent** working full-time (~3–4 weeks to
 
 | Phase | Target Duration | Core Deliverables | Exit / Acceptance Criteria |
 |---|---|---|---|
-| **Phase 1: Sellable MVP** | 12–15 days | Core invariants (`REQ-VIS-1..2`); Postgres 16 + Alembic (`REQ-DATA-1..4`); Auth/RBAC/Security (`REQ-AUTH-1..5`, `REQ-ROLE-1..2`); Product Profile + Mera.work preset refactor (`REQ-PROF-1..3`); Onboarding + Sample toggle (`REQ-ONB-1..3`); Razorpay Subscriptions + Trial + GST (`REQ-BILL-1..3`); Usage metering & caps (`REQ-USE-1..3`); Native CRM polish + CSV + `.ics` (`REQ-CRM-1..2`); Marketing site (`REQ-MKT-1..2`); Admin & Ops (`REQ-ADM-1`, `REQ-OPS-1..2`, `REQ-MET-1`). | A stranger signs up on prod, configures a non-Mera product profile, imports a 20-row CSV, invites 1 rep, runs a live voice debrief + confirmed CRM write, sees zero `"Mera"` leaks, hits quota warnings cleanly, and upgrades on Razorpay live mode. All pytest suites + tenant-isolation tests pass in CI. |
-| **Phase 2: Team Growth & Stickiness** | 7–10 days | Manager team scoping & rep rollups (`REQ-ROLE-3`); API keys & signed outbound webhooks (`REQ-CRM-3`); Google Calendar sync (`REQ-CRM-4`); Transcript retention purge + PII masking (`REQ-AUTH-6`); Staging stack (`REQ-OPS-3`); Admin impersonation (`REQ-ADM-2`); Micro-NPS (`REQ-MET-2`); Google SSO login. | Teams of 5–20 reps run manager reviews without exporting spreadsheets; Zapier/Make webhook delivers confirmed updates in <5s; staging catches migrations before prod. |
+| **Phase 1: Sellable MVP** | 12–15 days | Core invariants (`REQ-VIS-1..2`); Postgres 16 + Alembic (`REQ-DATA-1..4`); Auth/RBAC/Security (`REQ-AUTH-1..5`, `REQ-ROLE-1..2`); Product Profile + Mera.work preset refactor (`REQ-PROF-1..3`); Onboarding + Sample toggle (`REQ-ONB-1..3`); Trial clock + plan/seat/usage limits with operator-set plan tier (`REQ-BILL-2` logic only, no gateway); Usage metering & caps (`REQ-USE-1..3`); Native CRM polish + CSV + `.ics` (`REQ-CRM-1..2`); Marketing site (`REQ-MKT-1..2`); Admin & Ops (`REQ-ADM-1`, `REQ-OPS-1..2`, `REQ-MET-1`). | A stranger signs up on prod, configures a non-Mera product profile, imports a 20-row CSV, invites 1 rep, runs a live voice debrief + confirmed CRM write, sees zero `"Mera"` leaks, hits quota warnings cleanly, and is moved to a paid tier by the operator (manual invoice). All pytest suites + tenant-isolation tests pass in CI. |
+| **Phase 2: Team Growth & Stickiness** | 7–10 days | Razorpay Subscriptions + GST invoicing + trial/dunning emails (`REQ-BILL-1..3`, deferred from Phase 1); Manager team scoping & rep rollups (`REQ-ROLE-3`); API keys & signed outbound webhooks (`REQ-CRM-3`); Google Calendar sync (`REQ-CRM-4`); Transcript retention purge + PII masking (`REQ-AUTH-6`); Staging stack (`REQ-OPS-3`); Admin impersonation (`REQ-ADM-2`); Micro-NPS (`REQ-MET-2`); Google SSO login. | Teams of 5–20 reps run manager reviews without exporting spreadsheets; Zapier/Make webhook delivers confirmed updates in <5s; staging catches migrations before prod. |
 | **Phase 3: Scale & Ecosystem** | 10–14 days | External CRM sync: Zoho CRM, HubSpot, Pipedrive (`REQ-CRM-5`); Per-workspace ML retraining (`REQ-DATA-5`); Multi-product profiles (`REQ-PROF-4`); Stripe USD billing (`REQ-BILL-4`). | A Zoho CRM workspace pulls contacts and pushes confirmed voice updates idempotently with zero duplicates; 50+ closed-deal workspaces score with their own `model.joblib`. |
 
 ### Explicitly Out of Scope (Do Not Build in Phases 1–3)
