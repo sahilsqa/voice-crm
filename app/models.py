@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ExtractedCustomer(BaseModel):
@@ -194,4 +194,27 @@ class CreateMeetingRequest(BaseModel):
 
 class UpdateActivityRequest(BaseModel):
     status: Literal["open", "done"]
+
+
+class ProductProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    product_name: str | None = None
+    crm_label: str | None = None
+    category: str | None = None
+    one_liner: str | None = None
+    pricing_model: str | None = None
+    currency: str | None = None
+    greeting: str | None = None
+    default_deal_title_tpl: str | None = None
+    value_props: list[str] | None = None
+    competitors: list[str] | None = None
+    proof_points: list[dict[str, Any]] | None = None
+    discovery_questions: dict[str, str] | None = None
+
+
+class ApplyTemplateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str
 
