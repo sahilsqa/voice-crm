@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app import auth, coach, crm, gcal, live_stt, llm, planner, predict, prep, profile, stt, tts
+from app import auth, coach, crm, csvio, gcal, live_stt, llm, planner, predict, prep, profile, stt, tts
 from app.config import BASE_DIR, detect_engines, get_db_path, get_port, is_google_calendar_configured
 from app.db import get_conn, init_db, row_to_dict
 from app.models import (
@@ -608,6 +608,52 @@ def dashboard(
 def crm_overview(request: Request) -> dict[str, Any]:
     ws_id = request.state.workspace["id"]
     return crm.get_crm_overview(workspace_id=ws_id)
+
+
+@app.post("/api/import/csv")
+async def import_csv_route(
+    request: Request,
+    file: UploadFile = File(...),
+    dry_run: bool = Query(default=False),
+) -> dict[str, Any]:
+    auth.require_role(request.state.role, "owner", "manager")
+    ws_id = request.state.workspace["id"]
+    rep = request.state.user["name"]
+    data = await file.read(csvio.MAX_CSV_BYTES + 1)
+    if len(data) > csvio.MAX_CSV_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"CSV file exceeds the {csvio.MAX_CSV_BYTES // (1024 * 1024)} MB size limit.",
+        )
+    try:
+        return csvio.import_csv(
+            data=data,
+            workspace_id=ws_id,
+            rep=rep,
+            dry_run=dry_run,
+        )
+    except csvio.CSVImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/export/csv")
+def export_csv_route(
+    request: Request,
+    entity: str = Query(default="customers"),
+) -> Response:
+    auth.current_user_from_request(request)
+    ws_id = request.state.workspace["id"]
+    try:
+        filename, csv_text = csvio.build_export_csv(entity=entity, workspace_id=ws_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
 
 
 @app.post("/api/prospects")
