@@ -13,9 +13,44 @@ from typing import Any, Iterator
 
 from app.config import get_db_path
 
+DOMAIN_TABLES: tuple[str, ...] = (
+    "customers",
+    "deals",
+    "notes",
+    "activities",
+    "events",
+    "enrichments",
+    "plans",
+    "predictions",
+    "prep_briefs",
+    "coach_sessions",
+    "coach_messages",
+)
+
+_PRODUCT_PROFILES_DDL = """
+CREATE TABLE IF NOT EXISTS product_profiles (
+    workspace_id TEXT PRIMARY KEY NOT NULL UNIQUE,
+    template_slug TEXT,
+    product_name TEXT NOT NULL,
+    crm_label TEXT NOT NULL,
+    category TEXT NOT NULL,
+    one_liner TEXT NOT NULL DEFAULT '',
+    pricing_model TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT 'INR',
+    greeting TEXT NOT NULL DEFAULT '',
+    default_deal_title_tpl TEXT NOT NULL DEFAULT '{company} — {product_name} Plan',
+    value_props TEXT NOT NULL DEFAULT '[]',
+    competitors TEXT NOT NULL DEFAULT '[]',
+    proof_points TEXT NOT NULL DEFAULT '[]',
+    discovery_questions TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT
+);
+"""
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS customers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     name TEXT,
     company TEXT,
     domain TEXT,
@@ -34,6 +69,7 @@ CREATE TABLE IF NOT EXISTS customers (
 
 CREATE TABLE IF NOT EXISTS deals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     customer_id INT,
     title TEXT,
     stage TEXT,
@@ -53,6 +89,7 @@ CREATE TABLE IF NOT EXISTS deals (
 
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     customer_id INT,
     deal_id INT,
     rep TEXT,
@@ -63,6 +100,7 @@ CREATE TABLE IF NOT EXISTS notes (
 
 CREATE TABLE IF NOT EXISTS activities (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     deal_id INT,
     customer_id INT,
     title TEXT,
@@ -73,6 +111,7 @@ CREATE TABLE IF NOT EXISTS activities (
 
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     deal_id INT,
     title TEXT,
     start_at TEXT,
@@ -87,6 +126,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE TABLE IF NOT EXISTS enrichments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     customer_id INT,
     provider TEXT,
     payload TEXT,
@@ -95,6 +135,7 @@ CREATE TABLE IF NOT EXISTS enrichments (
 
 CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,
+    workspace_id TEXT,
     rep TEXT,
     transcript TEXT,
     payload TEXT,
@@ -105,6 +146,7 @@ CREATE TABLE IF NOT EXISTS plans (
 
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     deal_id INT,
     probability REAL,
     tier TEXT,
@@ -116,6 +158,7 @@ CREATE TABLE IF NOT EXISTS predictions (
 
 CREATE TABLE IF NOT EXISTS prep_briefs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     deal_id INT,
     engine TEXT,
     payload TEXT,
@@ -125,6 +168,7 @@ CREATE TABLE IF NOT EXISTS prep_briefs (
 
 CREATE TABLE IF NOT EXISTS coach_sessions (
     id TEXT PRIMARY KEY,
+    workspace_id TEXT,
     customer_id INT,
     deal_id INT,
     rep TEXT,
@@ -140,6 +184,7 @@ CREATE TABLE IF NOT EXISTS coach_sessions (
 
 CREATE TABLE IF NOT EXISTS coach_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT,
     session_id TEXT,
     role TEXT,
     content TEXT,
@@ -148,7 +193,7 @@ CREATE TABLE IF NOT EXISTS coach_messages (
 );
 
 CREATE TABLE IF NOT EXISTS product_profiles (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
+    workspace_id TEXT PRIMARY KEY NOT NULL UNIQUE,
     template_slug TEXT,
     product_name TEXT NOT NULL,
     crm_label TEXT NOT NULL,
@@ -275,10 +320,55 @@ def _ensure_column(conn: sqlite3.Connection, table: str, name: str, ddl: str) ->
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
-def init_db(db_path: Path | None = None) -> None:
-    import json
-    from app.profile import DEFAULT_PROFILE, DEFAULT_TEMPLATE_SLUG
+def _migrate_product_profiles(conn: sqlite3.Connection) -> None:
+    """Rebuild legacy single-row product_profiles (id=1) into per-workspace shape."""
+    cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(product_profiles)").fetchall()
+    }
+    if "workspace_id" in cols:
+        return
 
+    old_row = row_to_dict(
+        conn.execute("SELECT * FROM product_profiles LIMIT 1").fetchone()
+    )
+    first_ws = conn.execute(
+        "SELECT id FROM workspaces ORDER BY created_at ASC LIMIT 1"
+    ).fetchone()
+
+    conn.execute("DROP TABLE product_profiles")
+    conn.executescript(_PRODUCT_PROFILES_DDL)
+
+    if old_row and first_ws:
+        conn.execute(
+            """
+            INSERT INTO product_profiles (
+                workspace_id, template_slug, product_name, crm_label, category, one_liner,
+                pricing_model, currency, greeting, default_deal_title_tpl,
+                value_props, competitors, proof_points, discovery_questions, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(first_ws["id"]),
+                old_row.get("template_slug"),
+                old_row["product_name"],
+                old_row["crm_label"],
+                old_row["category"],
+                old_row.get("one_liner", ""),
+                old_row.get("pricing_model", ""),
+                old_row.get("currency", "INR"),
+                old_row.get("greeting", ""),
+                old_row.get("default_deal_title_tpl", "{company} — {product_name} Plan"),
+                old_row.get("value_props", "[]"),
+                old_row.get("competitors", "[]"),
+                old_row.get("proof_points", "[]"),
+                old_row.get("discovery_questions", "{}"),
+                old_row.get("updated_at") or now_iso(),
+            ),
+        )
+
+
+def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
         _ensure_column(conn, "coach_sessions", "asked_slots", "TEXT")
@@ -288,31 +378,12 @@ def init_db(db_path: Path | None = None) -> None:
         _ensure_column(conn, "events", "google_html_link", "TEXT")
         _ensure_column(conn, "events", "google_synced_at", "TEXT")
         _ensure_column(conn, "events", "google_sync_error", "TEXT")
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO product_profiles (
-                id, template_slug, product_name, crm_label, category, one_liner,
-                pricing_model, currency, greeting, default_deal_title_tpl,
-                value_props, competitors, proof_points, discovery_questions, updated_at
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                DEFAULT_TEMPLATE_SLUG,
-                DEFAULT_PROFILE["product_name"],
-                DEFAULT_PROFILE["crm_label"],
-                DEFAULT_PROFILE["category"],
-                DEFAULT_PROFILE["one_liner"],
-                DEFAULT_PROFILE["pricing_model"],
-                DEFAULT_PROFILE["currency"],
-                DEFAULT_PROFILE["greeting"],
-                DEFAULT_PROFILE["default_deal_title_tpl"],
-                json.dumps(DEFAULT_PROFILE["value_props"], ensure_ascii=False),
-                json.dumps(DEFAULT_PROFILE["competitors"], ensure_ascii=False),
-                json.dumps(DEFAULT_PROFILE["proof_points"], ensure_ascii=False),
-                json.dumps(DEFAULT_PROFILE["discovery_questions"], ensure_ascii=False),
-                now_iso(),
-            ),
-        )
+        for table in DOMAIN_TABLES:
+            _ensure_column(conn, table, "workspace_id", "TEXT")
+            conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{table}_workspace_id ON {table}(workspace_id)"
+            )
+        _migrate_product_profiles(conn)
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

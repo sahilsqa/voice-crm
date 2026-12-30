@@ -119,7 +119,7 @@ class PlanPayload(BaseModel):
 
 class NoteRequest(BaseModel):
     transcript: str
-    rep: str = "Priya"
+    rep: str | None = None
 
 
 class ConfirmPlanRequest(BaseModel):
@@ -147,7 +147,7 @@ class CoachTurn(BaseModel):
 
 class CoachStartRequest(BaseModel):
     customer_id: int | None = None
-    rep: str = "Priya"
+    rep: str | None = None
 
 
 class CoachReplyRequest(BaseModel):
@@ -177,7 +177,7 @@ class CreateProspectRequest(BaseModel):
     stage: str = "contacted"
     amount: int = 15000
     notes: str | None = None
-    rep: str = "Priya"
+    rep: str | None = None
 
 
 class CreateMeetingRequest(BaseModel):
@@ -189,7 +189,7 @@ class CreateMeetingRequest(BaseModel):
     start: str
     attendees: str | None = None
     notes: str | None = None
-    rep: str = "Priya"
+    rep: str | None = None
 
 
 class UpdateActivityRequest(BaseModel):

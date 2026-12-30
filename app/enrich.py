@@ -49,15 +49,24 @@ def _revenue_band(rev_inr: int | None) -> str:
     return "₹20+ Cr"
 
 
-def _count_past_notes(customer_id: int | None) -> int:
+def _count_past_notes(
+    customer_id: int | None,
+    workspace_id: str | None = None,
+) -> int:
     if not customer_id:
         return 0
     try:
         with get_conn() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM notes WHERE customer_id = ?",
-                (customer_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM notes WHERE customer_id = ? AND workspace_id = ?",
+                    (customer_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM notes WHERE customer_id = ?",
+                    (customer_id,),
+                ).fetchone()
             return int(row["cnt"]) if row else 0
     except Exception:
         return 0
@@ -71,17 +80,29 @@ def _crm_badge(note_count: int) -> str:
     return f"crm: {note_count} past notes"
 
 
-def _load_cached_enrichment(customer_id: int | None, expected_provider: str) -> dict[str, Any] | None:
+def _load_cached_enrichment(
+    customer_id: int | None,
+    expected_provider: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any] | None:
     if not customer_id:
         return None
     try:
         with get_conn() as conn:
-            row = row_to_dict(
-                conn.execute(
-                    "SELECT provider, payload, fetched_at FROM enrichments WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
-                    (customer_id,),
-                ).fetchone()
-            )
+            if workspace_id is not None:
+                row = row_to_dict(
+                    conn.execute(
+                        "SELECT provider, payload, fetched_at FROM enrichments WHERE customer_id = ? AND workspace_id = ? ORDER BY id DESC LIMIT 1",
+                        (customer_id, workspace_id),
+                    ).fetchone()
+                )
+            else:
+                row = row_to_dict(
+                    conn.execute(
+                        "SELECT provider, payload, fetched_at FROM enrichments WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
+                        (customer_id,),
+                    ).fetchone()
+                )
         if not row or row.get("provider") != expected_provider:
             return None
         fetched = datetime.fromisoformat(row["fetched_at"])
@@ -91,7 +112,7 @@ def _load_cached_enrichment(customer_id: int | None, expected_provider: str) -> 
             return None
         payload = json.loads(row["payload"])
         # Refresh dynamic CRM note count badge
-        note_cnt = _count_past_notes(customer_id)
+        note_cnt = _count_past_notes(customer_id, workspace_id=workspace_id)
         badges = [b for b in payload.get("source_badges", []) if not b.startswith("crm:")]
         badges.append(_crm_badge(note_cnt))
         payload["source_badges"] = badges
@@ -100,14 +121,19 @@ def _load_cached_enrichment(customer_id: int | None, expected_provider: str) -> 
         return None
 
 
-def _save_cached_enrichment(customer_id: int | None, provider: str, payload: dict[str, Any]) -> None:
+def _save_cached_enrichment(
+    customer_id: int | None,
+    provider: str,
+    payload: dict[str, Any],
+    workspace_id: str | None = None,
+) -> None:
     if not customer_id or provider == "none":
         return
     try:
         with get_conn() as conn:
             conn.execute(
-                "INSERT INTO enrichments (customer_id, provider, payload, fetched_at) VALUES (?, ?, ?, ?)",
-                (customer_id, provider, json.dumps(payload), now_iso()),
+                "INSERT INTO enrichments (customer_id, provider, payload, fetched_at, workspace_id) VALUES (?, ?, ?, ?, ?)",
+                (customer_id, provider, json.dumps(payload), now_iso(), workspace_id),
             )
     except Exception:
         pass
@@ -322,33 +348,43 @@ def _enrich_via_mock(customer: dict[str, Any], note_cnt: int) -> dict[str, Any]:
     }
 
 
-def enrich(customer: dict[str, Any] | None) -> dict[str, Any]:
+def enrich(
+    customer: dict[str, Any] | None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Enrich a customer record via Apollo.io or deterministic mock-apollo."""
     if not customer:
         return {"provider": "none", "error": "No customer details to enrich"}
 
     try:
+        eff_ws = (
+            workspace_id
+            if workspace_id is not None
+            else (customer.get("workspace_id") if isinstance(customer, dict) else None)
+        )
         cid = customer.get("id") or customer.get("customer_id")
         cid_int = int(cid) if cid is not None else None
-        note_cnt = _count_past_notes(cid_int)
+        note_cnt = _count_past_notes(cid_int, workspace_id=eff_ws)
         apollo_key = get_apollo_api_key()
         target_provider = "apollo" if apollo_key else "mock-apollo"
 
-        cached = _load_cached_enrichment(cid_int, expected_provider=target_provider)
+        cached = _load_cached_enrichment(
+            cid_int, expected_provider=target_provider, workspace_id=eff_ws
+        )
         if cached:
             return cached
 
         if apollo_key:
             try:
                 result = _enrich_via_apollo(customer, apollo_key, note_cnt)
-                _save_cached_enrichment(cid_int, "apollo", result)
+                _save_cached_enrichment(cid_int, "apollo", result, workspace_id=eff_ws)
                 return result
             except Exception as exc:
                 logger.warning("Apollo enrichment failed (%s); falling back to mock-apollo.", exc.__class__.__name__)
 
         result = _enrich_via_mock(customer, note_cnt)
         if result.get("provider") == "mock-apollo":
-            _save_cached_enrichment(cid_int, "mock-apollo", result)
+            _save_cached_enrichment(cid_int, "mock-apollo", result, workspace_id=eff_ws)
         return result
     except Exception as exc:
         logger.warning("Enrichment error: %s", exc.__class__.__name__)

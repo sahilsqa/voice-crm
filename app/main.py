@@ -183,7 +183,8 @@ def auth_logout(request: Request) -> JSONResponse:
 @app.get("/api/me")
 def get_me(request: Request) -> dict[str, Any]:
     user = auth.current_user_from_request(request)
-    prof = profile.get_profile()
+    ws_id = request.state.workspace["id"]
+    prof = profile.get_profile(ws_id)
     return {
         "user": user,
         "workspace": request.state.workspace,
@@ -288,8 +289,9 @@ def invite_accept(
 
 
 @app.get("/api/profile")
-def get_product_profile() -> dict[str, Any]:
-    meta = profile.get_profile_meta()
+def get_product_profile(request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    meta = profile.get_profile_meta(ws_id)
     return {
         "profile": meta["profile"],
         "template_slug": meta["template_slug"],
@@ -302,13 +304,14 @@ def update_product_profile(
     payload: dict[str, Any] = Body(...),
 ) -> dict[str, Any]:
     auth.require_role(request.state.role, "owner", "manager")
+    ws_id = request.state.workspace["id"]
     try:
         parsed = ProductProfileUpdate.model_validate(payload)
         updates = parsed.model_dump(exclude_unset=True)
-        saved = profile.save_profile(updates)
+        saved = profile.save_profile(updates, ws_id)
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    meta = profile.get_profile_meta()
+    meta = profile.get_profile_meta(ws_id)
     return {
         "profile": saved,
         "template_slug": meta["template_slug"],
@@ -326,6 +329,7 @@ def apply_profile_template(
     payload: dict[str, Any] = Body(default={}),
 ) -> dict[str, Any]:
     auth.require_role(request.state.role, "owner", "manager")
+    ws_id = request.state.workspace["id"]
     try:
         parsed = ApplyTemplateRequest.model_validate(payload)
     except ValidationError as exc:
@@ -334,7 +338,7 @@ def apply_profile_template(
     if not slug:
         raise HTTPException(status_code=400, detail="Template slug is required.")
     try:
-        saved = profile.apply_template(slug)
+        saved = profile.apply_template(slug, ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -346,15 +350,19 @@ def apply_profile_template(
 
 
 @app.get("/api/customers")
-def customers_search(q: str = Query(default="")) -> list[dict[str, Any]]:
-    return crm.search_customers(query=q, limit=10)
+def customers_search(request: Request, q: str = Query(default="")) -> list[dict[str, Any]]:
+    ws_id = request.state.workspace["id"]
+    return crm.search_customers(query=q, limit=10, workspace_id=ws_id)
 
 
 @app.post("/api/voice")
 async def voice_to_plan(
+    request: Request,
     audio: UploadFile = File(...),
-    rep: str = Form(default="Priya"),
+    rep: str | None = Form(default=None),
 ) -> Any:
+    ws_id = request.state.workspace["id"]
+    effective_rep = (rep or "").strip() or request.state.user["name"]
     audio_bytes = await audio.read()
     try:
         transcript = stt.transcribe(audio_bytes, mime=audio.content_type or "audio/webm")
@@ -365,7 +373,7 @@ async def voice_to_plan(
 
     transcript = llm.clean_transcript(transcript)
     try:
-        plan = planner.build_plan(transcript=transcript, rep=rep)
+        plan = planner.build_plan(transcript=transcript, rep=effective_rep, workspace_id=ws_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"transcript": transcript, "plan": plan}
@@ -422,9 +430,11 @@ def text_to_speech_stream(
 
 
 @app.post("/api/note")
-def note_to_plan(req: NoteRequest) -> dict[str, Any]:
+def note_to_plan(request: Request, req: NoteRequest) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    effective_rep = (req.rep or "").strip() or request.state.user["name"]
     try:
-        plan = planner.build_plan(transcript=req.transcript, rep=req.rep)
+        plan = planner.build_plan(transcript=req.transcript, rep=effective_rep, workspace_id=ws_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"transcript": plan["transcript"], "plan": plan}
@@ -436,6 +446,7 @@ def confirm_plan(
     request: Request,
     req: ConfirmPlanRequest | None = Body(default=None),
 ) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     body = req or ConfirmPlanRequest()
     overrides: dict[str, Any] = {}
     if body.deal is not None:
@@ -452,6 +463,7 @@ def confirm_plan(
             plan_id=plan_id,
             customer_id=body.customer_id,
             overrides=overrides or None,
+            workspace_id=ws_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -478,9 +490,10 @@ def confirm_plan(
 
 
 @app.post("/api/plans/{plan_id}/cancel")
-def cancel_plan(plan_id: str) -> dict[str, Any]:
+def cancel_plan(plan_id: str, request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return crm.cancel_plan(plan_id)
+        return crm.cancel_plan(plan_id, workspace_id=ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -488,19 +501,28 @@ def cancel_plan(plan_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/plans/{plan_id}/prep")
-def plan_prep(plan_id: str) -> dict[str, Any]:
+def plan_prep(plan_id: str, request: Request) -> dict[str, Any]:
     """Generate call prep directly from a pending plan (delegates to deal prep when linked)."""
+    ws_id = request.state.workspace["id"]
     with get_conn() as conn:
-        row = row_to_dict(conn.execute("SELECT payload FROM plans WHERE id = ?", (plan_id,)).fetchone())
+        row = row_to_dict(
+            conn.execute(
+                "SELECT payload FROM plans WHERE id = ? AND workspace_id = ?",
+                (plan_id, ws_id),
+            ).fetchone()
+        )
     if not row:
         raise HTTPException(status_code=404, detail=f"Plan {plan_id} not found")
     payload = json.loads(row["payload"])
     if payload.get("deal_id"):
-        return prep.call_prep(int(payload["deal_id"]))
+        try:
+            return prep.call_prep(int(payload["deal_id"]), workspace_id=ws_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     cust = (payload.get("customer") or {}).get("match") or (payload.get("customer") or {}).get("extracted") or {}
     deal = payload.get("deal") or {}
-    prof = profile.get_profile()
+    prof = profile.get_profile(ws_id)
     product_name = prof["product_name"]
     category = prof["category"]
     pricing_model = prof.get("pricing_model") or "Standard B2B plan"
@@ -521,59 +543,77 @@ AMOUNT: {deal.get('amount') or 15000}
 COMPETITOR: {deal.get('competitor') or 'none'}
 RECENT_NOTES: {payload.get('note') or payload.get('transcript') or ''}
 """
-    raw = llm.call_structured(prompt, PrepBrief)
+    with profile.workspace_scope(ws_id):
+        raw = llm.call_structured(prompt, PrepBrief)
     parsed = PrepBrief.model_validate(raw).model_dump()
     parsed["engine"] = llm.get_last_engine()
     return parsed
 
 
 @app.get("/api/deals")
-def get_deals(stage: str | None = Query(default=None)) -> list[dict[str, Any]]:
-    return crm.list_deals(stage=stage)
+def get_deals(request: Request, stage: str | None = Query(default=None)) -> list[dict[str, Any]]:
+    ws_id = request.state.workspace["id"]
+    return crm.list_deals(stage=stage, workspace_id=ws_id)
 
 
 @app.get("/api/deals/{deal_id}")
-def get_deal(deal_id: int) -> dict[str, Any]:
+def get_deal(deal_id: int, request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        detail = crm.get_deal_detail(deal_id)
+        detail = crm.get_deal_detail(deal_id, workspace_id=ws_id)
         return {**detail["deal"], **detail}
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/deals/{deal_id}/predict")
-def predict_deal(deal_id: int) -> dict[str, Any]:
+def predict_deal(deal_id: int, request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return predict.score(deal_id, persist=True)
+        return predict.score(deal_id, persist=True, workspace_id=ws_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/deals/{deal_id}/prep")
-def prep_deal(deal_id: int, refresh: bool = Query(default=False)) -> dict[str, Any]:
+def prep_deal(
+    deal_id: int,
+    request: Request,
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return prep.call_prep(deal_id, force_refresh=refresh)
+        return prep.call_prep(deal_id, force_refresh=refresh, workspace_id=ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/stats")
-def stats() -> dict[str, Any]:
-    return crm.get_stats()
+def stats(request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    return crm.get_stats(workspace_id=ws_id)
 
 
 @app.get("/api/dashboard")
-def dashboard(rep: str = Query(default="Priya")) -> dict[str, Any]:
-    return crm.get_dashboard(rep=rep)
+def dashboard(
+    request: Request,
+    rep: str | None = Query(default=None),
+) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    effective_rep = (rep or "").strip() or request.state.user["name"]
+    return crm.get_dashboard(rep=effective_rep, workspace_id=ws_id)
 
 
 @app.get("/api/crm/overview")
-def crm_overview() -> dict[str, Any]:
-    return crm.get_crm_overview()
+def crm_overview(request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    return crm.get_crm_overview(workspace_id=ws_id)
 
 
 @app.post("/api/prospects")
-def create_prospect(req: CreateProspectRequest) -> dict[str, Any]:
+def create_prospect(request: Request, req: CreateProspectRequest) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    effective_rep = (req.rep or "").strip() or request.state.user["name"]
     try:
         return crm.create_prospect(
             name=req.name,
@@ -587,7 +627,8 @@ def create_prospect(req: CreateProspectRequest) -> dict[str, Any]:
             stage=req.stage,
             amount=req.amount,
             notes=req.notes,
-            rep=req.rep,
+            rep=effective_rep,
+            workspace_id=ws_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -708,6 +749,8 @@ def event_download_ics(event_id: int, request: Request) -> Response:
 
 @app.post("/api/meetings")
 def create_meeting(request: Request, req: CreateMeetingRequest) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    effective_rep = (req.rep or "").strip() or request.state.user["name"]
     try:
         result = crm.create_meeting(
             title=req.title,
@@ -718,7 +761,8 @@ def create_meeting(request: Request, req: CreateMeetingRequest) -> dict[str, Any
             company=req.company,
             attendees=req.attendees,
             notes=req.notes,
-            rep=req.rep,
+            rep=effective_rep,
+            workspace_id=ws_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -750,9 +794,16 @@ def create_meeting(request: Request, req: CreateMeetingRequest) -> dict[str, Any
 
 
 @app.patch("/api/activities/{activity_id}")
-def update_activity(activity_id: int, req: UpdateActivityRequest) -> dict[str, Any]:
+def update_activity(
+    activity_id: int,
+    request: Request,
+    req: UpdateActivityRequest,
+) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return crm.update_activity_status(activity_id=activity_id, status=req.status)
+        return crm.update_activity_status(
+            activity_id=activity_id, status=req.status, workspace_id=ws_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -760,15 +811,23 @@ def update_activity(activity_id: int, req: UpdateActivityRequest) -> dict[str, A
 
 
 @app.get("/api/coach")
-def coach_list_sessions() -> list[dict[str, Any]]:
-    return coach.list_sessions()
+def coach_list_sessions(request: Request) -> list[dict[str, Any]]:
+    ws_id = request.state.workspace["id"]
+    return coach.list_sessions(workspace_id=ws_id)
 
 
 @app.post("/api/coach/start")
-def coach_start(req: CoachStartRequest | None = Body(default=None)) -> dict[str, Any]:
+def coach_start(
+    request: Request,
+    req: CoachStartRequest | None = Body(default=None),
+) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     body = req or CoachStartRequest()
+    effective_rep = (body.rep or "").strip() or request.state.user["name"]
     try:
-        return coach.start_session(customer_id=body.customer_id, rep=body.rep)
+        return coach.start_session(
+            customer_id=body.customer_id, rep=effective_rep, workspace_id=ws_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -776,17 +835,23 @@ def coach_start(req: CoachStartRequest | None = Body(default=None)) -> dict[str,
 
 
 @app.get("/api/coach/{session_id}")
-def coach_get_session(session_id: str) -> dict[str, Any]:
+def coach_get_session(session_id: str, request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return coach.get_session(session_id)
+        return coach.get_session(session_id, workspace_id=ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/coach/{session_id}/reply")
-def coach_reply(session_id: str, req: CoachReplyRequest) -> dict[str, Any]:
+def coach_reply(
+    session_id: str,
+    request: Request,
+    req: CoachReplyRequest,
+) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return coach.reply(session_id=session_id, message=req.message)
+        return coach.reply(session_id=session_id, message=req.message, workspace_id=ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -794,17 +859,32 @@ def coach_reply(session_id: str, req: CoachReplyRequest) -> dict[str, Any]:
 
 
 @app.post("/api/coach/{session_id}/reply/stream")
-def coach_reply_stream(session_id: str, req: CoachReplyRequest) -> Any:
+def coach_reply_stream(
+    session_id: str,
+    request: Request,
+    req: CoachReplyRequest,
+) -> Any:
     """NDJSON stream of a coach turn: sentence events (for early TTS) then the final session payload."""
+    ws_id = request.state.workspace["id"]
     # Validate first so a missing session is a clean 404 (not a broken stream).
     try:
-        coach.get_session(session_id)
+        coach.get_session(session_id, workspace_id=ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     def _gen() -> Any:
         try:
-            for ev in coach.reply_stream(session_id=session_id, message=req.message):
+            it = iter(
+                coach.reply_stream(
+                    session_id=session_id, message=req.message, workspace_id=ws_id
+                )
+            )
+            while True:
+                with profile.workspace_scope(ws_id):
+                    try:
+                        ev = next(it)
+                    except StopIteration:
+                        break
                 yield json.dumps(ev, ensure_ascii=False) + "\n"
         except Exception as exc:  # never leave the client without a terminal event
             logger.warning("reply_stream failed for %s: %s", session_id, exc)
@@ -820,11 +900,13 @@ def coach_reply_stream(session_id: str, req: CoachReplyRequest) -> Any:
 @app.post("/api/coach/{session_id}/voice")
 async def coach_voice_turn(
     session_id: str,
+    request: Request,
     audio: UploadFile = File(...),
-    rep: str = Form(default="Priya"),
+    rep: str | None = Form(default=None),
     speak: bool = Query(default=True),
 ) -> Any:
     _ = rep
+    ws_id = request.state.workspace["id"]
     audio_bytes = await audio.read()
     try:
         raw_transcript = stt.transcribe(audio_bytes, mime=audio.content_type or "audio/webm")
@@ -839,13 +921,15 @@ async def coach_voice_turn(
     transcript = llm.clean_transcript(raw_transcript)
     prev_msg_count = 0
     try:
-        prev_sess = coach.get_session(session_id)
+        prev_sess = coach.get_session(session_id, workspace_id=ws_id)
         prev_msg_count = len(prev_sess.get("messages") or [])
-    except LookupError:
-        pass
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     try:
-        session = coach.reply(session_id=session_id, message=raw_transcript)
+        session = coach.reply(
+            session_id=session_id, message=raw_transcript, workspace_id=ws_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -884,12 +968,14 @@ def coach_schedule(
     request: Request,
     req: CoachScheduleRequest,
 ) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
         result = coach.schedule(
             session_id=session_id,
             start_iso=req.start,
             title=req.title,
             attendees=req.attendees,
+            workspace_id=ws_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -917,9 +1003,10 @@ def coach_schedule(
 
 
 @app.post("/api/coach/{session_id}/save-note")
-def coach_save_note(session_id: str) -> dict[str, Any]:
+def coach_save_note(session_id: str, request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return coach.save_note(session_id=session_id)
+        return coach.save_note(session_id=session_id, workspace_id=ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -927,9 +1014,10 @@ def coach_save_note(session_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/coach/{session_id}/sync-crm")
-def coach_sync_crm(session_id: str) -> dict[str, Any]:
+def coach_sync_crm(session_id: str, request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
     try:
-        return coach.sync_to_crm(session_id=session_id)
+        return coach.sync_to_crm(session_id=session_id, workspace_id=ws_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

@@ -31,13 +31,25 @@ def apply_plan(
     plan_id: str,
     customer_id: int | None = None,
     overrides: dict[str, Any] | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Transactionally write a pending plan to customers, deals, notes, activities, and events."""
     with get_conn() as conn:
-        plan_row = row_to_dict(conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone())
+        if workspace_id is not None:
+            plan_row = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM plans WHERE id = ? AND workspace_id = ?",
+                    (plan_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            plan_row = row_to_dict(
+                conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
+            )
         if not plan_row:
             raise LookupError(f"Plan {plan_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else plan_row.get("workspace_id")
         payload: dict[str, Any] = json.loads(plan_row["payload"])
 
         # Idempotent re-confirm returns identical receipt with already=True
@@ -83,18 +95,32 @@ def apply_plan(
         # 1. Customer upsert (fill blanks or create new)
         cust_row: dict[str, Any] | None = None
         if resolved_cid is not None:
-            cust_row = row_to_dict(
-                conn.execute("SELECT * FROM customers WHERE id = ?", (resolved_cid,)).fetchone()
-            )
+            if eff_ws is not None:
+                cust_row = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM customers WHERE id = ? AND workspace_id = ?",
+                        (resolved_cid, eff_ws),
+                    ).fetchone()
+                )
+            else:
+                cust_row = row_to_dict(
+                    conn.execute("SELECT * FROM customers WHERE id = ?", (resolved_cid,)).fetchone()
+                )
             if not cust_row:
                 raise LookupError(f"Customer {resolved_cid} not found")
             new_company = cust_row.get("company") or extracted_cust.get("company")
             new_phone = cust_row.get("phone") or extracted_cust.get("phone")
             new_email = cust_row.get("email") or extracted_cust.get("email")
-            conn.execute(
-                "UPDATE customers SET company = ?, phone = ?, email = ? WHERE id = ?",
-                (new_company, new_phone, new_email, resolved_cid),
-            )
+            if eff_ws is not None:
+                conn.execute(
+                    "UPDATE customers SET company = ?, phone = ?, email = ? WHERE id = ? AND workspace_id = ?",
+                    (new_company, new_phone, new_email, resolved_cid, eff_ws),
+                )
+            else:
+                conn.execute(
+                    "UPDATE customers SET company = ?, phone = ?, email = ? WHERE id = ?",
+                    (new_company, new_phone, new_email, resolved_cid),
+                )
             cust_row["company"] = new_company
             cust_row["phone"] = new_phone
             cust_row["email"] = new_email
@@ -106,8 +132,8 @@ def apply_plan(
                 INSERT INTO customers (
                     name, company, domain, email, phone, city,
                     industry, employees, revenue_inr, seniority, title,
-                    owner_rep, source, created_at
-                ) VALUES (?, ?, NULL, ?, ?, NULL, 'trading', 25, NULL, 'owner', 'Contact', ?, 'voice_note', ?)
+                    owner_rep, source, created_at, workspace_id
+                ) VALUES (?, ?, NULL, ?, ?, NULL, 'trading', 25, NULL, 'owner', 'Contact', ?, 'voice_note', ?, ?)
                 """,
                 (
                     new_name,
@@ -116,6 +142,7 @@ def apply_plan(
                     extracted_cust.get("phone"),
                     rep,
                     ts,
+                    eff_ws,
                 ),
             )
             resolved_cid = int(cur.lastrowid)
@@ -133,19 +160,35 @@ def apply_plan(
         existing_deal: dict[str, Any] | None = None
         plan_deal_id = payload.get("deal_id")
         if plan_deal_id:
-            cand_deal = row_to_dict(
-                conn.execute("SELECT * FROM deals WHERE id = ?", (int(plan_deal_id),)).fetchone()
-            )
+            if eff_ws is not None:
+                cand_deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE id = ? AND workspace_id = ?",
+                        (int(plan_deal_id), eff_ws),
+                    ).fetchone()
+                )
+            else:
+                cand_deal = row_to_dict(
+                    conn.execute("SELECT * FROM deals WHERE id = ?", (int(plan_deal_id),)).fetchone()
+                )
             if cand_deal and int(cand_deal["customer_id"]) == resolved_cid:
                 existing_deal = cand_deal
 
         if existing_deal is None:
-            existing_deal = row_to_dict(
-                conn.execute(
-                    "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
-                    (resolved_cid,),
-                ).fetchone()
-            )
+            if eff_ws is not None:
+                existing_deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND workspace_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (resolved_cid, eff_ws),
+                    ).fetchone()
+                )
+            else:
+                existing_deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (resolved_cid,),
+                    ).fetchone()
+                )
 
         tasks_list = [t for t in (payload.get("tasks") or []) if t.get("title")]
         meeting_obj = payload.get("meeting")
@@ -176,34 +219,59 @@ def apply_plan(
             )
             new_touches = int(existing_deal.get("touches") or 1) + 1
             new_dm = 1 if (signals.get("decision_maker") or existing_deal.get("decision_maker")) else 0
-            conn.execute(
-                """
-                UPDATE deals
-                SET title = ?, stage = ?, amount = ?, competitor = ?,
-                    touches = ?, decision_maker = ?, won = ?, closed_at = ?,
-                    next_step = ?, last_note = ?
-                WHERE id = ?
-                """,
-                (
-                    new_title,
-                    stage_after,
-                    new_amount,
-                    new_comp,
-                    new_touches,
-                    new_dm,
-                    won_val,
-                    closed_at,
-                    next_step or existing_deal.get("next_step"),
-                    note_body,
-                    deal_id,
-                ),
-            )
+            if eff_ws is not None:
+                conn.execute(
+                    """
+                    UPDATE deals
+                    SET title = ?, stage = ?, amount = ?, competitor = ?,
+                        touches = ?, decision_maker = ?, won = ?, closed_at = ?,
+                        next_step = ?, last_note = ?
+                    WHERE id = ? AND workspace_id = ?
+                    """,
+                    (
+                        new_title,
+                        stage_after,
+                        new_amount,
+                        new_comp,
+                        new_touches,
+                        new_dm,
+                        won_val,
+                        closed_at,
+                        next_step or existing_deal.get("next_step"),
+                        note_body,
+                        deal_id,
+                        eff_ws,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE deals
+                    SET title = ?, stage = ?, amount = ?, competitor = ?,
+                        touches = ?, decision_maker = ?, won = ?, closed_at = ?,
+                        next_step = ?, last_note = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        new_title,
+                        stage_after,
+                        new_amount,
+                        new_comp,
+                        new_touches,
+                        new_dm,
+                        won_val,
+                        closed_at,
+                        next_step or existing_deal.get("next_step"),
+                        note_body,
+                        deal_id,
+                    ),
+                )
         else:
             stage_before = None
             stage_after = target_stage
             new_amount = int(deal_block["amount"]) if deal_block.get("amount") is not None else 0
             comp_label = (cust_row or {}).get("company") or (cust_row or {}).get("name") or "Account"
-            prof = profile_mod.get_profile()
+            prof = profile_mod.get_profile(eff_ws)
             new_title = deal_block.get("product") or profile_mod.format_deal_title(comp_label, prof)
             deal_currency = prof.get("currency") or "INR"
             new_dm = 1 if signals.get("decision_maker") else 0
@@ -213,8 +281,8 @@ def apply_plan(
                     customer_id, title, stage, amount, currency,
                     competitor, source, touches, reply_latency_hours,
                     decision_maker, won, closed_at, created_at,
-                    next_step, last_note
-                ) VALUES (?, ?, ?, ?, ?, ?, 'voice_note', 1, 8.0, ?, ?, ?, ?, ?, ?)
+                    next_step, last_note, workspace_id
+                ) VALUES (?, ?, ?, ?, ?, ?, 'voice_note', 1, 8.0, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_cid,
@@ -229,6 +297,7 @@ def apply_plan(
                     ts,
                     next_step,
                     note_body,
+                    eff_ws,
                 ),
             )
             deal_id = int(cur.lastrowid)
@@ -241,10 +310,10 @@ def apply_plan(
         # 3. Note row
         cur_note = conn.execute(
             """
-            INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at, workspace_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (resolved_cid, deal_id, rep, note_body, plan_row["transcript"], ts),
+            (resolved_cid, deal_id, rep, note_body, plan_row["transcript"], ts, eff_ws),
         )
         note_id = int(cur_note.lastrowid)
         written.append("Note added")
@@ -256,10 +325,10 @@ def apply_plan(
             t_due = task.get("due")
             cur_act = conn.execute(
                 """
-                INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
-                VALUES (?, ?, ?, ?, 'open', ?)
+                INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at, workspace_id)
+                VALUES (?, ?, ?, ?, 'open', ?, ?)
                 """,
-                (deal_id, resolved_cid, t_title, t_due, ts),
+                (deal_id, resolved_cid, t_title, t_due, ts, eff_ws),
             )
             activity_ids.append(int(cur_act.lastrowid))
             written.append(f"Task: {t_title}" + (f" (due {t_due})" if t_due else ""))
@@ -278,16 +347,16 @@ def apply_plan(
             )
             cur_ev = conn.execute(
                 """
-                INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at, workspace_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (deal_id, m_title, m_start, m_end, attendees_str, ts),
+                (deal_id, m_title, m_start, m_end, attendees_str, ts, eff_ws),
             )
             event_id = int(cur_ev.lastrowid)
             written.append(f"Meeting: {m_title} ({m_start})")
 
         # 6. Re-score conversion prediction with updated deal state
-        predict.score(deal_id, persist=True, conn=conn)
+        predict.score(deal_id, persist=True, conn=conn, workspace_id=eff_ws)
 
         receipt = {
             "ok": True,
@@ -304,59 +373,113 @@ def apply_plan(
         payload["status"] = "confirmed"
         payload["receipt"] = receipt
 
-        conn.execute(
-            "UPDATE plans SET status = 'confirmed', confirmed_at = ?, payload = ? WHERE id = ?",
-            (ts, json.dumps(payload), plan_id),
-        )
+        if eff_ws is not None:
+            conn.execute(
+                "UPDATE plans SET status = 'confirmed', confirmed_at = ?, payload = ? WHERE id = ? AND workspace_id = ?",
+                (ts, json.dumps(payload), plan_id, eff_ws),
+            )
+        else:
+            conn.execute(
+                "UPDATE plans SET status = 'confirmed', confirmed_at = ?, payload = ? WHERE id = ?",
+                (ts, json.dumps(payload), plan_id),
+            )
         return receipt
 
 
-def cancel_plan(plan_id: str) -> dict[str, Any]:
+def cancel_plan(plan_id: str, workspace_id: str | None = None) -> dict[str, Any]:
     with get_conn() as conn:
-        row = row_to_dict(conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone())
+        if workspace_id is not None:
+            row = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM plans WHERE id = ? AND workspace_id = ?",
+                    (plan_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            row = row_to_dict(conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone())
         if not row:
             raise LookupError(f"Plan {plan_id} not found")
         if row["status"] == "confirmed":
             raise ValueError("Cannot cancel an already confirmed plan.")
         payload = json.loads(row["payload"])
         payload["status"] = "cancelled"
-        conn.execute(
-            "UPDATE plans SET status = 'cancelled', payload = ? WHERE id = ?",
-            (json.dumps(payload), plan_id),
-        )
+        if workspace_id is not None:
+            conn.execute(
+                "UPDATE plans SET status = 'cancelled', payload = ? WHERE id = ? AND workspace_id = ?",
+                (json.dumps(payload), plan_id, workspace_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE plans SET status = 'cancelled', payload = ? WHERE id = ?",
+                (json.dumps(payload), plan_id),
+            )
     return {"ok": True, "id": plan_id, "status": "cancelled"}
 
 
-def search_customers(query: str = "", limit: int = 10) -> list[dict[str, Any]]:
+def search_customers(
+    query: str = "",
+    limit: int = 10,
+    workspace_id: str | None = None,
+) -> list[dict[str, Any]]:
     q = (query or "").strip()
     cap = max(1, min(int(limit), 10))
     with get_conn() as conn:
         if not q:
-            rows = conn.execute(
-                "SELECT * FROM customers ORDER BY id ASC LIMIT ?",
-                (cap,),
-            ).fetchall()
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM customers WHERE workspace_id = ? ORDER BY id ASC LIMIT ?",
+                    (workspace_id, cap),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM customers ORDER BY id ASC LIMIT ?",
+                    (cap,),
+                ).fetchall()
             return rows_to_dicts(rows)
         like = f"%{q}%"
-        rows = conn.execute(
-            """
-            SELECT * FROM customers
-            WHERE name LIKE ? OR company LIKE ? OR phone LIKE ? OR email LIKE ?
-            ORDER BY id ASC
-            LIMIT ?
-            """,
-            (like, like, like, like, cap),
-        ).fetchall()
+        if workspace_id is not None:
+            rows = conn.execute(
+                """
+                SELECT * FROM customers
+                WHERE workspace_id = ?
+                  AND (name LIKE ? OR company LIKE ? OR phone LIKE ? OR email LIKE ?)
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (workspace_id, like, like, like, like, cap),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM customers
+                WHERE name LIKE ? OR company LIKE ? OR phone LIKE ? OR email LIKE ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (like, like, like, like, cap),
+            ).fetchall()
         return rows_to_dicts(rows)
 
 
-def _latest_prediction_for_deal(conn: Any, deal_id: int) -> dict[str, Any]:
-    pred_row = row_to_dict(
-        conn.execute(
-            "SELECT * FROM predictions WHERE deal_id = ? ORDER BY id DESC LIMIT 1",
-            (deal_id,),
-        ).fetchone()
-    )
+def _latest_prediction_for_deal(
+    conn: Any,
+    deal_id: int,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    if workspace_id is not None:
+        pred_row = row_to_dict(
+            conn.execute(
+                "SELECT * FROM predictions WHERE deal_id = ? AND workspace_id = ? ORDER BY id DESC LIMIT 1",
+                (deal_id, workspace_id),
+            ).fetchone()
+        )
+    else:
+        pred_row = row_to_dict(
+            conn.execute(
+                "SELECT * FROM predictions WHERE deal_id = ? ORDER BY id DESC LIMIT 1",
+                (deal_id,),
+            ).fetchone()
+        )
     if pred_row:
         return {
             "probability": float(pred_row["probability"]),
@@ -365,28 +488,54 @@ def _latest_prediction_for_deal(conn: Any, deal_id: int) -> dict[str, Any]:
             "similar": json.loads(pred_row["similar"] or "[]"),
             "engine": pred_row["engine"],
         }
-    return predict.score(deal_id, persist=True, conn=conn)
+    return predict.score(deal_id, persist=True, conn=conn, workspace_id=workspace_id)
 
 
-def list_deals(stage: str | None = None) -> list[dict[str, Any]]:
+def list_deals(
+    stage: str | None = None,
+    workspace_id: str | None = None,
+) -> list[dict[str, Any]]:
     with get_conn() as conn:
         if stage and stage.strip():
-            rows = conn.execute(
-                "SELECT * FROM deals WHERE stage = ? ORDER BY id ASC",
-                (stage.strip().lower(),),
-            ).fetchall()
+            st = stage.strip().lower()
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM deals WHERE stage = ? AND workspace_id = ? ORDER BY id ASC",
+                    (st, workspace_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM deals WHERE stage = ? ORDER BY id ASC",
+                    (st,),
+                ).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM deals ORDER BY id ASC").fetchall()
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM deals WHERE workspace_id = ? ORDER BY id ASC",
+                    (workspace_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM deals ORDER BY id ASC").fetchall()
 
         deals = rows_to_dicts(rows)
         out: list[dict[str, Any]] = []
         for d in deals:
             cust = None
             if d.get("customer_id"):
-                cust = row_to_dict(
-                    conn.execute("SELECT * FROM customers WHERE id = ?", (d["customer_id"],)).fetchone()
-                )
-            pred = _latest_prediction_for_deal(conn, int(d["id"]))
+                if workspace_id is not None:
+                    cust = row_to_dict(
+                        conn.execute(
+                            "SELECT * FROM customers WHERE id = ? AND workspace_id = ?",
+                            (d["customer_id"], workspace_id),
+                        ).fetchone()
+                    )
+                else:
+                    cust = row_to_dict(
+                        conn.execute(
+                            "SELECT * FROM customers WHERE id = ?", (d["customer_id"],)
+                        ).fetchone()
+                    )
+            pred = _latest_prediction_for_deal(conn, int(d["id"]), workspace_id=workspace_id)
             out.append(
                 {
                     **d,
@@ -411,30 +560,69 @@ def list_deals(stage: str | None = None) -> list[dict[str, Any]]:
         return out
 
 
-def get_deal_detail(deal_id: int) -> dict[str, Any]:
+def get_deal_detail(deal_id: int, workspace_id: str | None = None) -> dict[str, Any]:
     with get_conn() as conn:
-        deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (deal_id,)).fetchone())
+        if workspace_id is not None:
+            deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE id = ? AND workspace_id = ?",
+                    (deal_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (deal_id,)).fetchone())
         if not deal:
             raise LookupError(f"Deal {deal_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else deal.get("workspace_id")
         cust = None
         if deal.get("customer_id"):
-            cust = row_to_dict(
-                conn.execute("SELECT * FROM customers WHERE id = ?", (deal["customer_id"],)).fetchone()
+            if eff_ws is not None:
+                cust = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM customers WHERE id = ? AND workspace_id = ?",
+                        (deal["customer_id"], eff_ws),
+                    ).fetchone()
+                )
+            else:
+                cust = row_to_dict(
+                    conn.execute("SELECT * FROM customers WHERE id = ?", (deal["customer_id"],)).fetchone()
+                )
+        if eff_ws is not None:
+            notes = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM notes WHERE deal_id = ? AND workspace_id = ? ORDER BY id DESC",
+                    (deal_id, eff_ws),
+                ).fetchall()
             )
-        notes = rows_to_dicts(
-            conn.execute("SELECT * FROM notes WHERE deal_id = ? ORDER BY id DESC", (deal_id,)).fetchall()
-        )
-        activities = rows_to_dicts(
-            conn.execute("SELECT * FROM activities WHERE deal_id = ? ORDER BY id DESC", (deal_id,)).fetchall()
-        )
-        events = rows_to_dicts(
-            conn.execute("SELECT * FROM events WHERE deal_id = ? ORDER BY id DESC", (deal_id,)).fetchall()
-        )
-        pred = _latest_prediction_for_deal(conn, deal_id)
+            activities = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM activities WHERE deal_id = ? AND workspace_id = ? ORDER BY id DESC",
+                    (deal_id, eff_ws),
+                ).fetchall()
+            )
+            events = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM events WHERE deal_id = ? AND workspace_id = ? ORDER BY id DESC",
+                    (deal_id, eff_ws),
+                ).fetchall()
+            )
+        else:
+            notes = rows_to_dicts(
+                conn.execute("SELECT * FROM notes WHERE deal_id = ? ORDER BY id DESC", (deal_id,)).fetchall()
+            )
+            activities = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM activities WHERE deal_id = ? ORDER BY id DESC", (deal_id,)
+                ).fetchall()
+            )
+            events = rows_to_dicts(
+                conn.execute("SELECT * FROM events WHERE deal_id = ? ORDER BY id DESC", (deal_id,)).fetchall()
+            )
+        pred = _latest_prediction_for_deal(conn, deal_id, workspace_id=eff_ws)
 
-    enrichment = enrich_mod.enrich(cust) if cust else None
-    cached_prep = prep.get_cached_prep(deal_id)
+    enrichment = enrich_mod.enrich(cust, workspace_id=eff_ws) if cust else None
+    cached_prep = prep.get_cached_prep(deal_id, workspace_id=eff_ws)
     return {
         "deal": deal,
         "customer": cust,
@@ -447,12 +635,26 @@ def get_deal_detail(deal_id: int) -> dict[str, Any]:
     }
 
 
-def get_stats() -> dict[str, Any]:
+def get_stats(workspace_id: str | None = None) -> dict[str, Any]:
     with get_conn() as conn:
-        notes_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM notes").fetchone()["c"])
-        deals_cnt = int(
-            conn.execute("SELECT COUNT(*) AS c FROM deals WHERE touches >= 1").fetchone()["c"]
-        )
+        if workspace_id is not None:
+            notes_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM notes WHERE workspace_id = ?",
+                    (workspace_id,),
+                ).fetchone()["c"]
+            )
+            deals_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM deals WHERE touches >= 1 AND workspace_id = ?",
+                    (workspace_id,),
+                ).fetchone()["c"]
+            )
+        else:
+            notes_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM notes").fetchone()["c"])
+            deals_cnt = int(
+                conn.execute("SELECT COUNT(*) AS c FROM deals WHERE touches >= 1").fetchone()["c"]
+            )
     return {
         "notes_created": notes_cnt,
         "deals_touched": deals_cnt,
@@ -511,6 +713,7 @@ def create_prospect(
     amount: int = 15000,
     notes: str | None = None,
     rep: str = "Priya",
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Create a new CRM prospect (customer + initial open deal + optional note)."""
     clean_name = (name or "").strip()
@@ -525,7 +728,7 @@ def create_prospect(
     ts = now_iso()
     clean_rep = (rep or "Priya").strip() or "Priya"
     clean_notes = (notes or "").strip() or None
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     deal_name = (deal_title or "").strip() or profile_mod.format_deal_title(clean_company, prof)
     deal_currency = prof.get("currency") or "INR"
     deal_amount = max(0, int(amount or 0))
@@ -538,8 +741,8 @@ def create_prospect(
             INSERT INTO customers (
                 name, company, domain, email, phone, city,
                 industry, employees, revenue_inr, seniority, title,
-                owner_rep, source, created_at
-            ) VALUES (?, ?, NULL, ?, ?, ?, ?, 30, NULL, 'owner', ?, ?, 'manual_prospect', ?)
+                owner_rep, source, created_at, workspace_id
+            ) VALUES (?, ?, NULL, ?, ?, ?, ?, 30, NULL, 'owner', ?, ?, 'manual_prospect', ?, ?)
             """,
             (
                 clean_name,
@@ -551,6 +754,7 @@ def create_prospect(
                 (title or "Founder / Manager").strip() or "Founder / Manager",
                 clean_rep,
                 ts,
+                workspace_id,
             ),
         )
         customer_id = int(cur_c.lastrowid)
@@ -561,8 +765,8 @@ def create_prospect(
                 customer_id, title, stage, amount, currency,
                 competitor, source, touches, reply_latency_hours,
                 decision_maker, won, closed_at, created_at,
-                next_step, last_note
-            ) VALUES (?, ?, ?, ?, ?, NULL, 'manual_prospect', 1, 10.0, 1, ?, ?, ?, ?, ?)
+                next_step, last_note, workspace_id
+            ) VALUES (?, ?, ?, ?, ?, NULL, 'manual_prospect', 1, 10.0, 1, ?, ?, ?, ?, ?, ?)
             """,
             (
                 customer_id,
@@ -575,6 +779,7 @@ def create_prospect(
                 ts,
                 "Schedule discovery call",
                 clean_notes or f"New prospect added by {clean_rep}.",
+                workspace_id,
             ),
         )
         deal_id = int(cur_d.lastrowid)
@@ -583,10 +788,10 @@ def create_prospect(
         if clean_notes:
             cur_n = conn.execute(
                 """
-                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at, workspace_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (customer_id, deal_id, clean_rep, clean_notes, "", ts),
+                (customer_id, deal_id, clean_rep, clean_notes, "", ts, workspace_id),
             )
             note_id = int(cur_n.lastrowid)
 
@@ -594,13 +799,20 @@ def create_prospect(
         due_str = (_now_ist_naive() + timedelta(days=1)).strftime("%Y-%m-%d")
         conn.execute(
             """
-            INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
-            VALUES (?, ?, ?, ?, 'open', ?)
+            INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at, workspace_id)
+            VALUES (?, ?, ?, ?, 'open', ?, ?)
             """,
-            (deal_id, customer_id, f"First outreach to {clean_name} ({clean_company})", due_str, ts),
+            (
+                deal_id,
+                customer_id,
+                f"First outreach to {clean_name} ({clean_company})",
+                due_str,
+                ts,
+                workspace_id,
+            ),
         )
 
-        pred = predict.score(deal_id, persist=True, conn=conn)
+        pred = predict.score(deal_id, persist=True, conn=conn, workspace_id=workspace_id)
         customer = row_to_dict(
             conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
         )
@@ -626,6 +838,7 @@ def create_meeting(
     attendees: str | None = None,
     notes: str | None = None,
     rep: str = "Priya",
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Log or schedule a meeting directly into the CRM events table (and link customer/deal)."""
     clean_title = (title or "").strip()
@@ -646,18 +859,34 @@ def create_meeting(
         cust_row: dict[str, Any] | None = None
 
         if resolved_did is not None:
-            deal_row = row_to_dict(
-                conn.execute("SELECT * FROM deals WHERE id = ?", (int(resolved_did),)).fetchone()
-            )
+            if workspace_id is not None:
+                deal_row = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE id = ? AND workspace_id = ?",
+                        (int(resolved_did), workspace_id),
+                    ).fetchone()
+                )
+            else:
+                deal_row = row_to_dict(
+                    conn.execute("SELECT * FROM deals WHERE id = ?", (int(resolved_did),)).fetchone()
+                )
             if not deal_row:
                 raise LookupError(f"Deal {resolved_did} not found")
             if resolved_cid is None:
                 resolved_cid = int(deal_row["customer_id"])
 
         if resolved_cid is not None:
-            cust_row = row_to_dict(
-                conn.execute("SELECT * FROM customers WHERE id = ?", (int(resolved_cid),)).fetchone()
-            )
+            if workspace_id is not None:
+                cust_row = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM customers WHERE id = ? AND workspace_id = ?",
+                        (int(resolved_cid), workspace_id),
+                    ).fetchone()
+                )
+            else:
+                cust_row = row_to_dict(
+                    conn.execute("SELECT * FROM customers WHERE id = ?", (int(resolved_cid),)).fetchone()
+                )
             if not cust_row:
                 raise LookupError(f"Customer {resolved_cid} not found")
         else:
@@ -672,10 +901,10 @@ def create_meeting(
                 INSERT INTO customers (
                     name, company, domain, email, phone, city,
                     industry, employees, revenue_inr, seniority, title,
-                    owner_rep, source, created_at
-                ) VALUES (?, ?, NULL, NULL, NULL, NULL, 'trading', 25, NULL, 'owner', 'Contact', ?, 'manual_meeting', ?)
+                    owner_rep, source, created_at, workspace_id
+                ) VALUES (?, ?, NULL, NULL, NULL, NULL, 'trading', 25, NULL, 'owner', 'Contact', ?, 'manual_meeting', ?, ?)
                 """,
-                (c_name, c_comp, clean_rep, ts),
+                (c_name, c_comp, clean_rep, ts, workspace_id),
             )
             resolved_cid = int(cur_c.lastrowid)
             cust_row = row_to_dict(
@@ -683,25 +912,33 @@ def create_meeting(
             )
 
         if resolved_did is None:
-            existing_deal = row_to_dict(
-                conn.execute(
-                    "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
-                    (resolved_cid,),
-                ).fetchone()
-            )
+            if workspace_id is not None:
+                existing_deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND workspace_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (resolved_cid, workspace_id),
+                    ).fetchone()
+                )
+            else:
+                existing_deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (resolved_cid,),
+                    ).fetchone()
+                )
             if existing_deal:
                 resolved_did = int(existing_deal["id"])
             else:
                 comp_label = (cust_row or {}).get("company") or (cust_row or {}).get("name") or "Account"
-                prof = profile_mod.get_profile()
+                prof = profile_mod.get_profile(workspace_id)
                 cur_d = conn.execute(
                     """
                     INSERT INTO deals (
                         customer_id, title, stage, amount, currency,
                         competitor, source, touches, reply_latency_hours,
                         decision_maker, won, closed_at, created_at,
-                        next_step, last_note
-                    ) VALUES (?, ?, 'qualified', 15000, ?, NULL, 'manual_meeting', 1, 8.0, 1, NULL, NULL, ?, ?, ?)
+                        next_step, last_note, workspace_id
+                    ) VALUES (?, ?, 'qualified', 15000, ?, NULL, 'manual_meeting', 1, 8.0, 1, NULL, NULL, ?, ?, ?, ?)
                     """,
                     (
                         resolved_cid,
@@ -710,10 +947,11 @@ def create_meeting(
                         ts,
                         clean_title,
                         clean_notes or clean_title,
+                        workspace_id,
                     ),
                 )
                 resolved_did = int(cur_d.lastrowid)
-                predict.score(resolved_did, persist=True, conn=conn)
+                predict.score(resolved_did, persist=True, conn=conn, workspace_id=workspace_id)
 
         attendees_str = (attendees or "").strip()
         if not attendees_str and cust_row:
@@ -721,30 +959,42 @@ def create_meeting(
 
         cur_ev = conn.execute(
             """
-            INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at, workspace_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (resolved_did, clean_title, clean_start, end_at, attendees_str, ts),
+            (resolved_did, clean_title, clean_start, end_at, attendees_str, ts, workspace_id),
         )
         event_id = int(cur_ev.lastrowid)
 
         # Bump touches and next_step on the deal
-        conn.execute(
-            "UPDATE deals SET touches = COALESCE(touches, 0) + 1, next_step = ? WHERE id = ?",
-            (clean_title, resolved_did),
-        )
+        if workspace_id is not None:
+            conn.execute(
+                "UPDATE deals SET touches = COALESCE(touches, 0) + 1, next_step = ? WHERE id = ? AND workspace_id = ?",
+                (clean_title, resolved_did, workspace_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE deals SET touches = COALESCE(touches, 0) + 1, next_step = ? WHERE id = ?",
+                (clean_title, resolved_did),
+            )
 
         note_id = None
         if clean_notes:
             cur_n = conn.execute(
                 """
-                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at, workspace_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (resolved_cid, resolved_did, clean_rep, clean_notes, "", ts),
+                (resolved_cid, resolved_did, clean_rep, clean_notes, "", ts, workspace_id),
             )
             note_id = int(cur_n.lastrowid)
-            conn.execute("UPDATE deals SET last_note = ? WHERE id = ?", (clean_notes, resolved_did))
+            if workspace_id is not None:
+                conn.execute(
+                    "UPDATE deals SET last_note = ? WHERE id = ? AND workspace_id = ?",
+                    (clean_notes, resolved_did, workspace_id),
+                )
+            else:
+                conn.execute("UPDATE deals SET last_note = ? WHERE id = ?", (clean_notes, resolved_did))
 
         event_row = row_to_dict(conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone())
 
@@ -757,46 +1007,94 @@ def create_meeting(
     }
 
 
-def update_activity_status(activity_id: int, status: str) -> dict[str, Any]:
+def update_activity_status(
+    activity_id: int,
+    status: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     clean_status = (status or "").strip().lower()
     if clean_status not in ("open", "done"):
         raise ValueError("Status must be 'open' or 'done'.")
     with get_conn() as conn:
-        row = row_to_dict(
-            conn.execute("SELECT * FROM activities WHERE id = ?", (int(activity_id),)).fetchone()
-        )
+        if workspace_id is not None:
+            row = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM activities WHERE id = ? AND workspace_id = ?",
+                    (int(activity_id), workspace_id),
+                ).fetchone()
+            )
+        else:
+            row = row_to_dict(
+                conn.execute("SELECT * FROM activities WHERE id = ?", (int(activity_id),)).fetchone()
+            )
         if not row:
             raise LookupError(f"Activity {activity_id} not found")
-        conn.execute(
-            "UPDATE activities SET status = ? WHERE id = ?",
-            (clean_status, int(activity_id)),
-        )
-        updated = row_to_dict(
-            conn.execute("SELECT * FROM activities WHERE id = ?", (int(activity_id),)).fetchone()
-        )
+        if workspace_id is not None:
+            conn.execute(
+                "UPDATE activities SET status = ? WHERE id = ? AND workspace_id = ?",
+                (clean_status, int(activity_id), workspace_id),
+            )
+            updated = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM activities WHERE id = ? AND workspace_id = ?",
+                    (int(activity_id), workspace_id),
+                ).fetchone()
+            )
+        else:
+            conn.execute(
+                "UPDATE activities SET status = ? WHERE id = ?",
+                (clean_status, int(activity_id)),
+            )
+            updated = row_to_dict(
+                conn.execute("SELECT * FROM activities WHERE id = ?", (int(activity_id),)).fetchone()
+            )
     return {"ok": True, "activity": updated}
 
 
-def _enrich_events(conn: Any, now_dt: datetime) -> list[dict[str, Any]]:
-    rows = rows_to_dicts(
-        conn.execute(
-            """
-            SELECT e.*, d.customer_id, d.title AS deal_title, d.stage AS deal_stage,
-                   d.amount AS deal_amount, d.last_note AS deal_last_note,
-                   c.name AS customer_name, c.company AS company,
-                   c.title AS customer_title, c.industry AS industry, c.city AS city
-            FROM events e
-            LEFT JOIN deals d ON d.id = e.deal_id
-            LEFT JOIN customers c ON c.id = d.customer_id
-            ORDER BY e.start_at ASC
-            """
+def _enrich_events(
+    conn: Any,
+    now_dt: datetime,
+    workspace_id: str | None = None,
+) -> list[dict[str, Any]]:
+    if workspace_id is not None:
+        rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT e.*, d.customer_id, d.title AS deal_title, d.stage AS deal_stage,
+                       d.amount AS deal_amount, d.last_note AS deal_last_note,
+                       c.name AS customer_name, c.company AS company,
+                       c.title AS customer_title, c.industry AS industry, c.city AS city
+                FROM events e
+                LEFT JOIN deals d ON d.id = e.deal_id AND d.workspace_id = e.workspace_id
+                LEFT JOIN customers c ON c.id = d.customer_id AND c.workspace_id = e.workspace_id
+                WHERE e.workspace_id = ?
+                ORDER BY e.start_at ASC
+                """,
+                (workspace_id,),
+            ).fetchall()
+        )
+        note_rows = conn.execute(
+            "SELECT deal_id, MAX(created_at) AS latest_note FROM notes WHERE deal_id IS NOT NULL AND workspace_id = ? GROUP BY deal_id",
+            (workspace_id,),
         ).fetchall()
-    )
-
-    # Check latest note timestamp per deal to know if a past meeting was already logged
-    note_rows = conn.execute(
-        "SELECT deal_id, MAX(created_at) AS latest_note FROM notes WHERE deal_id IS NOT NULL GROUP BY deal_id"
-    ).fetchall()
+    else:
+        rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT e.*, d.customer_id, d.title AS deal_title, d.stage AS deal_stage,
+                       d.amount AS deal_amount, d.last_note AS deal_last_note,
+                       c.name AS customer_name, c.company AS company,
+                       c.title AS customer_title, c.industry AS industry, c.city AS city
+                FROM events e
+                LEFT JOIN deals d ON d.id = e.deal_id
+                LEFT JOIN customers c ON c.id = d.customer_id
+                ORDER BY e.start_at ASC
+                """
+            ).fetchall()
+        )
+        note_rows = conn.execute(
+            "SELECT deal_id, MAX(created_at) AS latest_note FROM notes WHERE deal_id IS NOT NULL GROUP BY deal_id"
+        ).fetchall()
     latest_note_by_deal: dict[int, datetime | None] = {
         int(r["deal_id"]): _parse_local_dt(r["latest_note"]) for r in note_rows if r["deal_id"] is not None
     }
@@ -847,28 +1145,48 @@ def _enrich_events(conn: Any, now_dt: datetime) -> list[dict[str, Any]]:
     return out
 
 
-def get_dashboard(rep: str | None = None) -> dict[str, Any]:
+def get_dashboard(
+    rep: str | None = None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Return salesperson homepage KPIs, weekly meetings, actionable notifications, and recent captures."""
     now_dt = _now_ist_naive()
     today_date = now_dt.date()
 
     with get_conn() as conn:
-        all_meetings = _enrich_events(conn, now_dt)
+        all_meetings = _enrich_events(conn, now_dt, workspace_id=workspace_id)
         week_meetings = [m for m in all_meetings if m["this_week"]]
 
-        open_deals_rows = rows_to_dicts(
-            conn.execute("SELECT * FROM deals WHERE won IS NULL ORDER BY id ASC").fetchall()
-        )
-        customers_map = {
-            int(c["id"]): c
-            for c in rows_to_dicts(conn.execute("SELECT * FROM customers").fetchall())
-        }
+        if workspace_id is not None:
+            open_deals_rows = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM deals WHERE won IS NULL AND workspace_id = ? ORDER BY id ASC",
+                    (workspace_id,),
+                ).fetchall()
+            )
+            customers_map = {
+                int(c["id"]): c
+                for c in rows_to_dicts(
+                    conn.execute(
+                        "SELECT * FROM customers WHERE workspace_id = ?",
+                        (workspace_id,),
+                    ).fetchall()
+                )
+            }
+        else:
+            open_deals_rows = rows_to_dicts(
+                conn.execute("SELECT * FROM deals WHERE won IS NULL ORDER BY id ASC").fetchall()
+            )
+            customers_map = {
+                int(c["id"]): c
+                for c in rows_to_dicts(conn.execute("SELECT * FROM customers").fetchall())
+            }
 
         open_deals_enriched: list[dict[str, Any]] = []
         open_pipeline_inr = 0
         hot_deals_count = 0
         for d in open_deals_rows:
-            pred = _latest_prediction_for_deal(conn, int(d["id"]))
+            pred = _latest_prediction_for_deal(conn, int(d["id"]), workspace_id=workspace_id)
             amt = int(d.get("amount") or 0)
             open_pipeline_inr += amt
             if pred["tier"] == "A":
@@ -884,20 +1202,38 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
             )
         open_deals_enriched.sort(key=lambda x: x["probability"], reverse=True)
 
-        activities_rows = rows_to_dicts(
-            conn.execute(
-                """
-                SELECT a.*, c.name AS customer_name, c.company AS company,
-                       d.title AS deal_title, d.stage AS deal_stage, d.amount AS deal_amount
-                FROM activities a
-                LEFT JOIN customers c ON c.id = a.customer_id
-                LEFT JOIN deals d ON d.id = a.deal_id
-                ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
-                         COALESCE(a.due_date, '9999-12-31') ASC,
-                         a.id DESC
-                """
-            ).fetchall()
-        )
+        if workspace_id is not None:
+            activities_rows = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT a.*, c.name AS customer_name, c.company AS company,
+                           d.title AS deal_title, d.stage AS deal_stage, d.amount AS deal_amount
+                    FROM activities a
+                    LEFT JOIN customers c ON c.id = a.customer_id AND c.workspace_id = a.workspace_id
+                    LEFT JOIN deals d ON d.id = a.deal_id AND d.workspace_id = a.workspace_id
+                    WHERE a.workspace_id = ?
+                    ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
+                             COALESCE(a.due_date, '9999-12-31') ASC,
+                             a.id DESC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            )
+        else:
+            activities_rows = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT a.*, c.name AS customer_name, c.company AS company,
+                           d.title AS deal_title, d.stage AS deal_stage, d.amount AS deal_amount
+                    FROM activities a
+                    LEFT JOIN customers c ON c.id = a.customer_id
+                    LEFT JOIN deals d ON d.id = a.deal_id
+                    ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
+                             COALESCE(a.due_date, '9999-12-31') ASC,
+                             a.id DESC
+                    """
+                ).fetchall()
+            )
         open_activities = [a for a in activities_rows if a.get("status") != "done"]
 
         overdue_tasks = 0
@@ -916,13 +1252,33 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
             else:
                 act["urgency"] = "upcoming"
 
-        notes_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM notes").fetchone()["c"])
-        plans_confirmed_cnt = int(
-            conn.execute("SELECT COUNT(*) AS c FROM plans WHERE status = 'confirmed'").fetchone()["c"]
-        )
-        coach_sessions_cnt = int(
-            conn.execute("SELECT COUNT(*) AS c FROM coach_sessions").fetchone()["c"]
-        )
+        if workspace_id is not None:
+            notes_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM notes WHERE workspace_id = ?",
+                    (workspace_id,),
+                ).fetchone()["c"]
+            )
+            plans_confirmed_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM plans WHERE status = 'confirmed' AND workspace_id = ?",
+                    (workspace_id,),
+                ).fetchone()["c"]
+            )
+            coach_sessions_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM coach_sessions WHERE workspace_id = ?",
+                    (workspace_id,),
+                ).fetchone()["c"]
+            )
+        else:
+            notes_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM notes").fetchone()["c"])
+            plans_confirmed_cnt = int(
+                conn.execute("SELECT COUNT(*) AS c FROM plans WHERE status = 'confirmed'").fetchone()["c"]
+            )
+            coach_sessions_cnt = int(
+                conn.execute("SELECT COUNT(*) AS c FROM coach_sessions").fetchone()["c"]
+            )
         customers_cnt = len(customers_map)
 
         # Build prioritized actionable notifications telling the rep exactly what to do
@@ -954,7 +1310,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                 )
 
         # 2. Meetings due today -> prep with AI Agent
-        active_product_name = profile_mod.get_profile()["product_name"]
+        active_product_name = profile_mod.get_profile(workspace_id)["product_name"]
         for m in week_meetings:
             if m["status"] == "due_today":
                 who = m.get("customer_name") or m.get("company") or m["title"]
@@ -1054,7 +1410,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
             )
 
         # Recent captures pulse (unified count matches CRM -> AI Captures)
-        all_captures = _build_voice_captures(conn)
+        all_captures = _build_voice_captures(conn, workspace_id=workspace_id)
         recent_captures = all_captures[:4]
 
     meetings_overdue = sum(1 for m in week_meetings if m["status"] == "overdue")
@@ -1092,18 +1448,36 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
     }
 
 
-def _build_voice_captures(conn: Any) -> list[dict[str, Any]]:
+def _build_voice_captures(
+    conn: Any,
+    workspace_id: str | None = None,
+) -> list[dict[str, Any]]:
     """Collect unified voice-agent and coach interactions showing exact CRM fields captured."""
     captures: list[dict[str, Any]] = []
-    customers_map = {
-        int(c["id"]): c
-        for c in rows_to_dicts(conn.execute("SELECT * FROM customers").fetchall())
-    }
-
-    # 1. Plans (voice / note capture -> CRM sync)
-    plan_rows = rows_to_dicts(
-        conn.execute("SELECT * FROM plans ORDER BY created_at DESC LIMIT 40").fetchall()
-    )
+    if workspace_id is not None:
+        customers_map = {
+            int(c["id"]): c
+            for c in rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM customers WHERE workspace_id = ?",
+                    (workspace_id,),
+                ).fetchall()
+            )
+        }
+        plan_rows = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM plans WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 40",
+                (workspace_id,),
+            ).fetchall()
+        )
+    else:
+        customers_map = {
+            int(c["id"]): c
+            for c in rows_to_dicts(conn.execute("SELECT * FROM customers").fetchall())
+        }
+        plan_rows = rows_to_dicts(
+            conn.execute("SELECT * FROM plans ORDER BY created_at DESC LIMIT 40").fetchall()
+        )
     for pr in plan_rows:
         try:
             payload = json.loads(pr.get("payload") or "{}")
@@ -1171,9 +1545,17 @@ def _build_voice_captures(conn: Any) -> list[dict[str, Any]]:
         )
 
     # 2. Coach sessions (Voice / Chat Sales Coach discovery slots + booked meetings)
-    session_rows = rows_to_dicts(
-        conn.execute("SELECT * FROM coach_sessions ORDER BY updated_at DESC LIMIT 30").fetchall()
-    )
+    if workspace_id is not None:
+        session_rows = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM coach_sessions WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 30",
+                (workspace_id,),
+            ).fetchall()
+        )
+    else:
+        session_rows = rows_to_dicts(
+            conn.execute("SELECT * FROM coach_sessions ORDER BY updated_at DESC LIMIT 30").fetchall()
+        )
     for sr in session_rows:
         try:
             slots = json.loads(sr.get("slots") or "{}")
@@ -1273,48 +1655,94 @@ def _build_voice_captures(conn: Any) -> list[dict[str, Any]]:
     return captures
 
 
-def get_crm_overview() -> dict[str, Any]:
+def get_crm_overview(workspace_id: str | None = None) -> dict[str, Any]:
     """Return full Sample CRM state so the user can inspect all captured voice & manual CRM records."""
     now_dt = _now_ist_naive()
     with get_conn() as conn:
-        customers_raw = rows_to_dicts(
-            conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
-        )
-        deals_raw = rows_to_dicts(conn.execute("SELECT * FROM deals ORDER BY id DESC").fetchall())
-        events = _enrich_events(conn, now_dt)
-        activities = rows_to_dicts(
-            conn.execute(
-                """
-                SELECT a.*, c.name AS customer_name, c.company AS company,
-                       d.title AS deal_title, d.stage AS deal_stage
-                FROM activities a
-                LEFT JOIN customers c ON c.id = a.customer_id
-                LEFT JOIN deals d ON d.id = a.deal_id
-                ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
-                         COALESCE(a.due_date, '9999-12-31') ASC,
-                         a.id DESC
-                """
-            ).fetchall()
-        )
-        notes = rows_to_dicts(
-            conn.execute(
-                """
-                SELECT n.*, c.name AS customer_name, c.company AS company,
-                       d.title AS deal_title, d.stage AS deal_stage
-                FROM notes n
-                LEFT JOIN customers c ON c.id = n.customer_id
-                LEFT JOIN deals d ON d.id = n.deal_id
-                ORDER BY n.id DESC
-                """
-            ).fetchall()
-        )
-        voice_captures = _build_voice_captures(conn)
+        if workspace_id is not None:
+            customers_raw = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM customers WHERE workspace_id = ? ORDER BY id DESC",
+                    (workspace_id,),
+                ).fetchall()
+            )
+            deals_raw = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM deals WHERE workspace_id = ? ORDER BY id DESC",
+                    (workspace_id,),
+                ).fetchall()
+            )
+            events = _enrich_events(conn, now_dt, workspace_id=workspace_id)
+            activities = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT a.*, c.name AS customer_name, c.company AS company,
+                           d.title AS deal_title, d.stage AS deal_stage
+                    FROM activities a
+                    LEFT JOIN customers c ON c.id = a.customer_id AND c.workspace_id = a.workspace_id
+                    LEFT JOIN deals d ON d.id = a.deal_id AND d.workspace_id = a.workspace_id
+                    WHERE a.workspace_id = ?
+                    ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
+                             COALESCE(a.due_date, '9999-12-31') ASC,
+                             a.id DESC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            )
+            notes = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT n.*, c.name AS customer_name, c.company AS company,
+                           d.title AS deal_title, d.stage AS deal_stage
+                    FROM notes n
+                    LEFT JOIN customers c ON c.id = n.customer_id AND c.workspace_id = n.workspace_id
+                    LEFT JOIN deals d ON d.id = n.deal_id AND d.workspace_id = n.workspace_id
+                    WHERE n.workspace_id = ?
+                    ORDER BY n.id DESC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            )
+            voice_captures = _build_voice_captures(conn, workspace_id=workspace_id)
+        else:
+            customers_raw = rows_to_dicts(
+                conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
+            )
+            deals_raw = rows_to_dicts(conn.execute("SELECT * FROM deals ORDER BY id DESC").fetchall())
+            events = _enrich_events(conn, now_dt)
+            activities = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT a.*, c.name AS customer_name, c.company AS company,
+                           d.title AS deal_title, d.stage AS deal_stage
+                    FROM activities a
+                    LEFT JOIN customers c ON c.id = a.customer_id
+                    LEFT JOIN deals d ON d.id = a.deal_id
+                    ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END,
+                             COALESCE(a.due_date, '9999-12-31') ASC,
+                             a.id DESC
+                    """
+                ).fetchall()
+            )
+            notes = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT n.*, c.name AS customer_name, c.company AS company,
+                           d.title AS deal_title, d.stage AS deal_stage
+                    FROM notes n
+                    LEFT JOIN customers c ON c.id = n.customer_id
+                    LEFT JOIN deals d ON d.id = n.deal_id
+                    ORDER BY n.id DESC
+                    """
+                ).fetchall()
+            )
+            voice_captures = _build_voice_captures(conn)
 
         customers_map = {int(c["id"]): c for c in customers_raw}
         deal_by_cid: dict[int, dict[str, Any]] = {}
         deals_enriched: list[dict[str, Any]] = []
         for d in deals_raw:
-            pred = _latest_prediction_for_deal(conn, int(d["id"]))
+            pred = _latest_prediction_for_deal(conn, int(d["id"]), workspace_id=workspace_id)
             cust = customers_map.get(int(d["customer_id"])) if d.get("customer_id") else None
             enriched = {
                 **d,
@@ -1360,7 +1788,7 @@ def get_crm_overview() -> dict[str, Any]:
     done_tasks = sum(1 for a in activities if a.get("status") == "done")
 
     return {
-        "crm_name": profile_mod.get_profile()["crm_label"],
+        "crm_name": profile_mod.get_profile(workspace_id)["crm_label"],
         "summary": {
             "customers": len(customers_enriched),
             "deals": len(deals_enriched),

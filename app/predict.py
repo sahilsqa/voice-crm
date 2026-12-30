@@ -273,12 +273,76 @@ def _numeric_vector(row: dict[str, Any]) -> np.ndarray:
     )
 
 
+def _workspace_won_reference(
+    workspace_id: str,
+    exclude_deal_id: int | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict[str, Any]]:
+    """Load won deals belonging exclusively to workspace_id for similar-deal comparisons."""
+    def _query(c: sqlite3.Connection) -> list[dict[str, Any]]:
+        rows = c.execute(
+            """
+            SELECT d.*, c.company AS company, c.employees AS employees,
+                   c.industry AS industry, c.seniority AS seniority,
+                   c.title AS cust_title, c.source AS cust_source
+            FROM deals d
+            LEFT JOIN customers c ON c.id = d.customer_id AND c.workspace_id = d.workspace_id
+            WHERE d.workspace_id = ? AND (d.won = 1 OR d.stage = 'won')
+            ORDER BY d.id DESC
+            LIMIT 50
+            """,
+            (workspace_id,),
+        ).fetchall()
+        refs: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            if exclude_deal_id is not None and int(d["id"]) == exclude_deal_id:
+                continue
+            cust_stub = {
+                "employees": d.get("employees"),
+                "industry": d.get("industry"),
+                "seniority": d.get("seniority"),
+                "title": d.get("cust_title"),
+                "source": d.get("cust_source"),
+            }
+            feat_row = build_deal_feature_row(d, cust_stub)
+            refs.append(
+                {
+                    "deal_id": int(d["id"]),
+                    "title": str(d.get("title") or "Won Deal"),
+                    "company": str(d.get("company") or "Account"),
+                    "amount": int(d.get("amount") or 0),
+                    "won": True,
+                    "features": _numeric_vector(feat_row).tolist(),
+                }
+            )
+        return refs
+
+    try:
+        if conn is not None:
+            return _query(conn)
+        with get_conn() as c:
+            return _query(c)
+    except Exception:
+        return []
+
+
 def _find_similar_won(
     row: dict[str, Any],
     bundle: dict[str, Any] | None,
     exclude_deal_id: int | None = None,
+    workspace_id: str | None = None,
+    conn: sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
-    candidates = (bundle or {}).get("won_reference") or FALLBACK_WON_DEALS
+    candidates: list[dict[str, Any]] = []
+    if workspace_id is not None:
+        ws_won = _workspace_won_reference(
+            workspace_id, exclude_deal_id=exclude_deal_id, conn=conn
+        )
+        if len(ws_won) >= 3:
+            candidates = ws_won
+    if not candidates:
+        candidates = (bundle or {}).get("won_reference") or FALLBACK_WON_DEALS
     stds = np.array(
         (bundle or {}).get("feature_stds")
         or [60.0, 2.2, 1.3, 45000.0, 1.2, 0.5, 2.2, 14.0, 0.5, 1.4],
@@ -313,7 +377,12 @@ def _find_similar_won(
     return [entry for _, entry in scored[:3]]
 
 
-def _heuristic_score(row: dict[str, Any], exclude_deal_id: int | None = None) -> dict[str, Any]:
+def _heuristic_score(
+    row: dict[str, Any],
+    exclude_deal_id: int | None = None,
+    workspace_id: str | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
     stage_bonus = {
         "new": -0.18,
         "contacted": -0.10,
@@ -351,7 +420,13 @@ def _heuristic_score(row: dict[str, Any], exclude_deal_id: int | None = None) ->
         "probability": prob,
         "tier": probability_to_tier(prob),
         "drivers": drivers,
-        "similar": _find_similar_won(row, None, exclude_deal_id=exclude_deal_id),
+        "similar": _find_similar_won(
+            row,
+            None,
+            exclude_deal_id=exclude_deal_id,
+            workspace_id=workspace_id,
+            conn=conn,
+        ),
         "engine": "heuristic",
     }
 
@@ -360,6 +435,8 @@ def score_features(
     raw_features: dict[str, Any],
     exclude_deal_id: int | None = None,
     model_path: Path | None = None,
+    workspace_id: str | None = None,
+    conn: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Score a feature dictionary using GBDT model (or heuristic fallback)."""
     row: dict[str, Any] = {
@@ -377,7 +454,12 @@ def score_features(
 
     bundle = load_model_bundle(model_path)
     if bundle is None or "model" not in bundle:
-        return _heuristic_score(row, exclude_deal_id=exclude_deal_id)
+        return _heuristic_score(
+            row,
+            exclude_deal_id=exclude_deal_id,
+            workspace_id=workspace_id,
+            conn=conn,
+        )
 
     model = bundle["model"]
     baselines = {**DEFAULT_BASELINES, **(bundle.get("medians") or {})}
@@ -429,7 +511,13 @@ def score_features(
         "probability": prob_rounded,
         "tier": probability_to_tier(prob_rounded),
         "drivers": top_drivers,
-        "similar": _find_similar_won(row, bundle, exclude_deal_id=exclude_deal_id),
+        "similar": _find_similar_won(
+            row,
+            bundle,
+            exclude_deal_id=exclude_deal_id,
+            workspace_id=workspace_id,
+            conn=conn,
+        ),
         "engine": "gbdt",
     }
 
@@ -469,22 +557,51 @@ def score(
     deal_id: int,
     persist: bool = True,
     conn: sqlite3.Connection | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Score a persisted deal by ID and optionally record in predictions table."""
     def _run(c: sqlite3.Connection) -> dict[str, Any]:
-        deal_row = row_to_dict(c.execute("SELECT * FROM deals WHERE id = ?", (deal_id,)).fetchone())
+        if workspace_id is not None:
+            deal_row = row_to_dict(
+                c.execute(
+                    "SELECT * FROM deals WHERE id = ? AND workspace_id = ?",
+                    (deal_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            deal_row = row_to_dict(
+                c.execute("SELECT * FROM deals WHERE id = ?", (deal_id,)).fetchone()
+            )
         if not deal_row:
             raise ValueError(f"Deal {deal_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else deal_row.get("workspace_id")
+
         cust_row = None
         if deal_row.get("customer_id"):
-            cust_row = row_to_dict(
-                c.execute("SELECT * FROM customers WHERE id = ?", (deal_row["customer_id"],)).fetchone()
-            )
+            if eff_ws is not None:
+                cust_row = row_to_dict(
+                    c.execute(
+                        "SELECT * FROM customers WHERE id = ? AND workspace_id = ?",
+                        (deal_row["customer_id"], eff_ws),
+                    ).fetchone()
+                )
+            else:
+                cust_row = row_to_dict(
+                    c.execute(
+                        "SELECT * FROM customers WHERE id = ?",
+                        (deal_row["customer_id"],),
+                    ).fetchone()
+                )
 
         # Handle closed deals explicitly while still providing explanatory drivers
         feat_row = build_deal_feature_row(deal_row, cust_row)
-        result = score_features(feat_row, exclude_deal_id=deal_id)
+        result = score_features(
+            feat_row,
+            exclude_deal_id=deal_id,
+            workspace_id=eff_ws,
+            conn=c,
+        )
         if deal_row.get("stage") == "won" or deal_row.get("won") == 1:
             result["probability"] = 1.0
             result["tier"] = "A"
@@ -495,8 +612,8 @@ def score(
         if persist:
             c.execute(
                 """
-                INSERT INTO predictions (deal_id, probability, tier, drivers, similar, engine, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO predictions (deal_id, probability, tier, drivers, similar, engine, created_at, workspace_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     deal_id,
@@ -506,6 +623,7 @@ def score(
                     json.dumps(result["similar"]),
                     result["engine"],
                     now_iso(),
+                    eff_ws,
                 ),
             )
         return result
