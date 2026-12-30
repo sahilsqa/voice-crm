@@ -18,6 +18,11 @@ services:
       - FALLBACK_BASE_URL=${FALLBACK_BASE_URL:-https://api.deepseek.com}
       - FALLBACK_MODEL=${FALLBACK_MODEL:-deepseek-chat}
       - APOLLO_API_KEY=${APOLLO_API_KEY:-}
+      - GOOGLE_OAUTH_CLIENT_ID=${GOOGLE_OAUTH_CLIENT_ID:-}
+      - GOOGLE_OAUTH_CLIENT_SECRET=${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - APP_ENCRYPTION_KEY=${APP_ENCRYPTION_KEY:-}
+      - COOKIE_SECURE=${COOKIE_SECURE:-1}
     volumes:
       - ./data:/app/data
     restart: unless-stopped
