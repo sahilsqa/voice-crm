@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Sign in · GroundVoice</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%230E9F6E'/%3E%3Crect x='13' y='7' width='6' height='11' rx='3' fill='%23FFFFFF'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <style>
+    .auth-shell {
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px 40px;
+      background: var(--bg);
+    }
+
+    .auth-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 20px;
+      text-decoration: none;
+      color: var(--ink);
+    }
+
+    .auth-brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .auth-brand-name {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+    }
+
+    .auth-card {
+      width: 100%;
+      max-width: 416px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-card);
+      box-shadow: 0 8px 24px rgba(16, 22, 19, 0.05);
+      padding: 24px 22px 26px;
+    }
+
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      background: var(--soft);
+      border-radius: 14px;
+      margin-bottom: 20px;
+    }
+
+    .auth-tab {
+      min-height: 40px;
+      border: none;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+    }
+
+    .auth-tab.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow);
+    }
+
+    .auth-heading {
+      margin: 0 0 4px;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    .auth-sub {
+      margin: 0 0 18px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .auth-form {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .auth-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .auth-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .auth-error {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--danger-soft);
+      color: var(--danger);
+      font-size: 13.5px;
+      line-height: 1.4;
+      margin-bottom: 14px;
+    }
+
+    .auth-submit {
+      margin-top: 4px;
+      width: 100%;
+      min-height: 46px;
+    }
+
+    .auth-hint {
+      margin: 16px 0 0;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="auth-shell">
+    <a class="auth-brand" href="/login" aria-label="GroundVoice">
+      <span class="auth-brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+          <path d="M5 10a7 7 0 0 0 14 0"></path>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </span>
+      <span class="auth-brand-name">GroundVoice</span>
+    </a>
+
+    <section class="auth-card" aria-label="Authentication">
+      <div id="auth-tabs" class="auth-tabs" role="tablist" aria-label="Account options">
+        <button id="tab-signin" class="auth-tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-signin">
+          Sign in
+        </button>
+        <button id="tab-signup" class="auth-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-signup">
+          Create account
+        </button>
+      </div>
+
+      <div id="auth-error" class="auth-error hidden" role="alert" aria-live="polite"></div>
+
+      <!-- Sign in panel -->
+      <div id="panel-signin" role="tabpanel" aria-labelledby="tab-signin">
+        <h1 class="auth-heading">Welcome back</h1>
+        <p class="auth-sub">Sign in to your GroundVoice workspace.</p>
+        <form id="form-signin" class="auth-form" novalidate>
+          <div class="auth-field">
+            <label class="auth-label" for="signin-email">Work email</label>
+            <input
+              id="signin-email"
+              class="field-input"
+              type="email"
+              name="email"
+              placeholder="you@company.com"
+              autocomplete="email"
+              required
+            />
+          </div>
+          <div class="auth-field">
+            <label class="auth-label" for="signin-password">Password</label>
+            <input
+              id="signin-password"
+              class="field-input"
+              type="password"
+              name="password"
+              placeholder="Your password"
+              autocomplete="current-password"
+              required
+            />
+          </div>
+          <button id="btn-signin" class="btn btn-primary auth-submit" type="submit">Sign in</button>
+        </form>
+      </div>
+
+      <!-- Create account panel -->
+      <div id="panel-signup" class="hidden" role="tabpanel" aria-labelledby="tab-signup">
+        <h1 class="auth-heading">Start your workspace</h1>
+        <p class="auth-sub">14-day free trial · up to 3 seats · no card needed.</p>
+        <form id="form-signup" class="auth-form" novalidate>
+          <div class="auth-field">
+            <label class="auth-label" for="signup-name">Your name</label>
+            <input
+              id="signup-name"
+              class="field-input"
+              type="text"
+              name="name"
+              placeholder="e.g. Ananya Rao"
+              maxlength="80"
+              autocomplete="name"
+              required
+            />
+          </div>
+          <div class="auth-field">
+            <label class="auth-label" for="signup-email">Work email</label>
+            <input
+              id="signup-email"
+              class="field-input"
+              type="email"
+              name="email"
+              placeholder="you@company.com"
+              autocomplete="email"
+              required
+            />
+          </div>
+          <div class="auth-field">
+            <label class="auth-label" for="signup-password">Password</label>
+            <input
+              id="signup-password"
+              class="field-input"
+              type="password"
+              name="password"
+              placeholder="At least 8 characters"
+              minlength="8"
+              autocomplete="new-password"
+              required
+            />
+          </div>
+          <div class="auth-field">
+            <label class="auth-label" for="signup-workspace">Company name</label>
+            <input
+              id="signup-workspace"
+              class="field-input"
+              type="text"
+              name="workspace_name"
+              placeholder="e.g. Acme Distributors"
+              maxlength="80"
+              autocomplete="organization"
+              required
+            />
+          </div>
+          <button id="btn-signup" class="btn btn-primary auth-submit" type="submit">Create account</button>
+        </form>
+      </div>
+
+      <!-- Accept invite panel (when visiting /invite/<token>) -->
+      <div id="panel-invite" class="hidden">
+        <h1 class="auth-heading">Join your team</h1>
+        <p class="auth-sub">Set up your account to accept this workspace invitation.</p>
+        <form id="form-invite" class="auth-form" novalidate>
+          <div class="auth-field">
+            <label class="auth-label" for="invite-name">Your name</label>
+            <input
+              id="invite-name"
+              class="field-input"
+              type="text"
+              name="name"
+              placeholder="e.g. Vikram Patel"
+              maxlength="80"
+              autocomplete="name"
+              required
+            />
+          </div>
+          <div class="auth-field">
+            <label class="auth-label" for="invite-password">Password</label>
+            <input
+              id="invite-password"
+              class="field-input"
+              type="password"
+              name="password"
+              placeholder="At least 8 characters"
+              minlength="8"
+              autocomplete="new-password"
+              required
+            />
+          </div>
+          <button id="btn-invite" class="btn btn-primary auth-submit" type="submit">Accept invite</button>
+        </form>
+      </div>
+    </section>
+
+    <p class="auth-hint">Voice-first CRM copilot for field sales teams</p>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const tabsWrap = document.getElementById("auth-tabs");
+      const tabSignin = document.getElementById("tab-signin");
+      const tabSignup = document.getElementById("tab-signup");
+      const panelSignin = document.getElementById("panel-signin");
+      const panelSignup = document.getElementById("panel-signup");
+      const panelInvite = document.getElementById("panel-invite");
+      const errorBox = document.getElementById("auth-error");
+
+      function showError(msg) {
+        if (!msg) {
+          errorBox.textContent = "";
+          errorBox.classList.add("hidden");
+          return;
+        }
+        errorBox.textContent = msg;
+        errorBox.classList.remove("hidden");
+      }
+
+      function selectTab(tab) {
+        showError("");
+        const isSignup = tab === "signup";
+        tabSignin.classList.toggle("active", !isSignup);
+        tabSignin.setAttribute("aria-selected", String(!isSignup));
+        tabSignup.classList.toggle("active", isSignup);
+        tabSignup.setAttribute("aria-selected", String(isSignup));
+        panelSignin.classList.toggle("hidden", isSignup);
+        panelSignup.classList.toggle("hidden", !isSignup);
+        document.title = (isSignup ? "Create account" : "Sign in") + " · GroundVoice";
+      }
+
+      const path = window.location.pathname || "";
+      const inviteMatch = path.match(/^\/invite\/([^/]+)\/?$/);
+
+      if (inviteMatch) {
+        const inviteToken = decodeURIComponent(inviteMatch[1]);
+        tabsWrap.classList.add("hidden");
+        panelSignin.classList.add("hidden");
+        panelSignup.classList.add("hidden");
+        panelInvite.classList.remove("hidden");
+        document.title = "Accept invite · GroundVoice";
+
+        const formInvite = document.getElementById("form-invite");
+        const btnInvite = document.getElementById("btn-invite");
+        formInvite.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          showError("");
+          const name = document.getElementById("invite-name").value.trim();
+          const password = document.getElementById("invite-password").value;
+          btnInvite.disabled = true;
+          try {
+            const resp = await fetch("/api/invites/" + encodeURIComponent(inviteToken) + "/accept", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name, password }),
+            });
+            const data = await resp.json().catch(() => null);
+            if (!resp.ok) {
+              showError((data && data.detail) || "Could not accept invite.");
+              return;
+            }
+            window.location.replace("/");
+          } catch (_err) {
+            showError("Network error. Please try again.");
+          } finally {
+            btnInvite.disabled = false;
+          }
+        });
+        return;
+      }
+
+      tabSignin.addEventListener("click", () => selectTab("signin"));
+      tabSignup.addEventListener("click", () => selectTab("signup"));
+
+      const params = new URLSearchParams(window.location.search);
+      const wantsSignup =
+        path === "/signup" ||
+        params.get("tab") === "signup" ||
+        window.location.hash === "#signup";
+      selectTab(wantsSignup ? "signup" : "signin");
+
+      const formSignin = document.getElementById("form-signin");
+      const btnSignin = document.getElementById("btn-signin");
+      formSignin.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        showError("");
+        const email = document.getElementById("signin-email").value.trim();
+        const password = document.getElementById("signin-password").value;
+        if (!email || !password) {
+          showError("Please enter your email and password.");
+          return;
+        }
+        btnSignin.disabled = true;
+        try {
+          const resp = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, password }),
+          });
+          const data = await resp.json().catch(() => null);
+          if (!resp.ok) {
+            showError((data && data.detail) || "Sign in failed.");
+            return;
+          }
+          window.location.replace("/");
+        } catch (_err) {
+          showError("Network error. Please try again.");
+        } finally {
+          btnSignin.disabled = false;
+        }
+      });
+
+      const formSignup = document.getElementById("form-signup");
+      const btnSignup = document.getElementById("btn-signup");
+      formSignup.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        showError("");
+        const name = document.getElementById("signup-name").value.trim();
+        const email = document.getElementById("signup-email").value.trim();
+        const password = document.getElementById("signup-password").value;
+        const workspace_name = document.getElementById("signup-workspace").value.trim();
+        if (!name || !email || !password || !workspace_name) {
+          showError("Please fill in all fields.");
+          return;
+        }
+        btnSignup.disabled = true;
+        try {
+          const resp = await fetch("/api/auth/signup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, email, password, workspace_name }),
+          });
+          const data = await resp.json().catch(() => null);
+          if (!resp.ok) {
+            showError((data && data.detail) || "Could not create account.");
+            return;
+          }
+          window.location.replace("/");
+        } catch (_err) {
+          showError("Network error. Please try again.");
+        } finally {
+          btnSignup.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

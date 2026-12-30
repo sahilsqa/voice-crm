@@ -13,6 +13,7 @@ from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
 from app.main import app
 from scripts.seed import seed_db
 from scripts.train import train_and_save
+from tests.auth_support import authenticate
 
 ABLY_SOFT_UTTERANCE = (
     "Yeah, so I met uh Mr. Rakesh yesterday. uh He's interested in Mira work. He's from uh Ably Soft."
@@ -44,6 +45,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
     seed_db(db_path=db_file)
     with TestClient(app) as tc:
+        authenticate(tc)
         yield tc
 
 

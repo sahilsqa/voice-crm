@@ -206,7 +206,10 @@ def test_crisp_reply_strips_markdown_and_local_fallback_is_crisp(db_env: Path) -
     assert cut.endswith("…")
 
     # Local fallback start + reply stays crisp without external keys
+    from tests.auth_support import authenticate
+
     with TestClient(app) as tc:
+        authenticate(tc)
         start = tc.post("/api/coach/start", json={"customer_id": 4}).json()
         assert len(start["messages"][0]["content"]) <= 220
         assert len(start["notes"]["talking_points"]) <= 3

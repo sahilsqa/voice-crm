@@ -13,6 +13,7 @@ from app.db import get_conn
 from app.main import app
 from scripts.seed import seed_db
 from scripts.train import train_and_save
+from tests.auth_support import authenticate
 
 DEMO_TRANSCRIPT = (
     "Met Rakesh at Acme Traders. He's interested in the ₹15,000 annual plan, "
@@ -40,6 +41,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
     seed_db(db_path=db_file)
     with TestClient(app) as tc:
+        authenticate(tc)
         yield tc
 
 

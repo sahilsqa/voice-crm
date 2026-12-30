@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from scripts.seed import seed_db
 from scripts.train import train_and_save
+from tests.auth_support import authenticate
 
 
 SOLARGRID_PROFILE: dict[str, Any] = {
@@ -77,6 +78,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.delenv("APOLLO_API_KEY", raising=False)
     seed_db(db_path=db_file)
     with TestClient(app) as tc:
+        authenticate(tc)
         yield tc
 
 
@@ -91,6 +93,7 @@ def fresh_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.delenv("FALLBACK_API_KEY", raising=False)
     monkeypatch.delenv("APOLLO_API_KEY", raising=False)
     with TestClient(app) as tc:
+        authenticate(tc)
         yield tc
 
 

@@ -218,3 +218,41 @@ class ApplyTemplateRequest(BaseModel):
 
     slug: str
 
+
+class SignupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+    password: str
+    name: str
+    workspace_name: str
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+    password: str
+
+
+class CreateInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+    role: str = "rep"
+
+
+class AcceptInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    password: str
+
+
+class UpdateMemberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str | None = None
+    status: str | None = None
+
+
