@@ -199,7 +199,64 @@ def _format_deal_card(deal: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+_PLACEHOLDER_NAMES = frozenset({"", "new prospect", "unknown", "unnamed account contact"})
+_PLACEHOLDER_COMPANIES = frozenset({"", "unnamed account", "unknown"})
+_PLACEHOLDER_COMPANY_TEXT_RE = re.compile(r"\bunnamed account\b", re.IGNORECASE)
+_PLACEHOLDER_NAME_TEXT_RE = re.compile(r"\bnew prospect\b", re.IGNORECASE)
+
+
+def _is_placeholder_name(name: str | None) -> bool:
+    s = (name or "").strip()
+    low = s.lower()
+    return low in _PLACEHOLDER_NAMES or low.endswith(" contact")
+
+
+def _is_placeholder_company(company: str | None) -> bool:
+    s = (company or "").strip()
+    return s.lower() in _PLACEHOLDER_COMPANIES
+
+
+def _is_placeholder_customer(cust: dict[str, Any] | None) -> bool:
+    """Return True when a customer row is an unnamed placeholder account."""
+    if not cust:
+        return False
+    company = (cust.get("company") or "").strip()
+    name = (cust.get("name") or "").strip()
+    if _is_placeholder_company(company):
+        return True
+    if name.lower() in ("", "new prospect"):
+        return True
+    return False
+
+
+def _display_customer_name(cust: dict[str, Any] | None, default: str = "the contact") -> str:
+    if not cust:
+        return default
+    name = (cust.get("name") or "").strip()
+    if _is_placeholder_name(name):
+        return default
+    return name
+
+
+def _display_company_name(cust: dict[str, Any] | None, default: str = "the account") -> str:
+    if not cust:
+        return default
+    company = (cust.get("company") or "").strip()
+    if _is_placeholder_company(company):
+        return default
+    return company
+
+
+def _scrub_placeholder_text(text: str | None) -> str:
+    if not text:
+        return ""
+    out = _PLACEHOLDER_COMPANY_TEXT_RE.sub("the account", text)
+    out = _PLACEHOLDER_NAME_TEXT_RE.sub("the contact", out)
+    return out
+
+
 def _init_slots(customer: dict[str, Any] | None, deal: dict[str, Any] | None) -> dict[str, Any]:
+    is_placeholder = _is_placeholder_customer(customer)
     dm: bool | None = None
     if deal is not None and deal.get("decision_maker"):
         dm = True
@@ -208,8 +265,12 @@ def _init_slots(customer: dict[str, Any] | None, deal: dict[str, Any] | None) ->
     budget = str(amount) if amount is not None else None
     competitor = deal.get("competitor") if (deal and deal.get("competitor")) else None
     next_step = deal.get("next_step") if (deal and deal.get("next_step")) else None
-    stage = deal.get("stage") if (deal and deal.get("stage")) else ("new" if customer else None)
-    industry = customer.get("industry") if customer else None
+    stage = (
+        deal.get("stage")
+        if (deal and deal.get("stage"))
+        else ("new" if (customer and not is_placeholder) else None)
+    )
+    industry = None if is_placeholder else (customer.get("industry") if customer else None)
     employees = int(customer["employees"]) if (customer and customer.get("employees")) else None
 
     return {
@@ -475,7 +536,10 @@ def get_proof_points(
             )
 
     candidates = [
-        r for r in rows if exclude_customer_id is None or int(r["customer_id"]) != int(exclude_customer_id)
+        r
+        for r in rows
+        if (exclude_customer_id is None or int(r["customer_id"]) != int(exclude_customer_id))
+        and not _is_placeholder_customer(r)
     ]
 
     def _sort_key(r: dict[str, Any]) -> tuple[int, int, int]:
@@ -574,14 +638,25 @@ def _clamp_turn_fields(
     turn: CoachTurn,
     final_next_q: str | None,
 ) -> tuple[str, str | None, dict[str, Any]]:
-    reply_text = crisp_reply(turn.reply, max_chars=220)
-    clamped_next_q = (llm.clamp_text(final_next_q, 120) or None) if final_next_q else None
+    reply_text = crisp_reply(_scrub_placeholder_text(turn.reply), max_chars=220)
+    clamped_next_q = (
+        (llm.clamp_text(_scrub_placeholder_text(final_next_q), 120) or None)
+        if final_next_q
+        else None
+    )
     clamped_tps = [
-        tp for tp in (llm.clamp_text(item, 140) for item in (turn.talking_points or [])) if tp
+        tp
+        for tp in (
+            llm.clamp_text(_scrub_placeholder_text(item), 140)
+            for item in (turn.talking_points or [])
+        )
+        if tp
     ][:3]
-    clamped_notes = llm.clamp_text(turn.private_notes, 320)
+    clamped_notes = llm.clamp_text(_scrub_placeholder_text(turn.private_notes), 320)
     clamped_opening = (
-        (llm.clamp_text(turn.opening_line, 160) or None) if turn.opening_line else None
+        (llm.clamp_text(_scrub_placeholder_text(turn.opening_line), 160) or None)
+        if turn.opening_line
+        else None
     )
     notes_obj = {
         "talking_points": clamped_tps,
@@ -611,8 +686,9 @@ def _pick_next_question(
         except (ValueError, TypeError):
             return 0
 
-    cust_name = (customer or {}).get("name") or "the contact"
-    company = (customer or {}).get("company") or "the account"
+    is_placeholder = _is_placeholder_customer(customer)
+    cust_name = _display_customer_name(customer, default="the contact")
+    company = _display_company_name(customer, default="the account")
     amount = slots.get("amount") or (deal.get("amount") if deal else None)
     amt_str = f"{currency} {int(amount):,}" if amount else "this rollout"
 
@@ -632,7 +708,7 @@ def _pick_next_question(
             return default_a0
         return default_a1
 
-    if not customer and _ask_count("customer") < 2:
+    if (not customer or is_placeholder) and _ask_count("customer") < 2:
         q = _render_slot_q(
             "customer",
             "Which customer or company are you preparing to call?",
@@ -664,7 +740,9 @@ def _pick_next_question(
         )
         return ("amount", q)
 
-    has_known_employees = bool(slots.get("employees") or (customer and customer.get("employees")))
+    has_known_employees = bool(
+        slots.get("employees") or (customer and not is_placeholder and customer.get("employees"))
+    )
     if not has_known_employees and _ask_count("employees") < 2:
         q = _render_slot_q(
             "employees",
@@ -783,9 +861,14 @@ def _build_coach_prompt(
     last_asked_slot: str | None = None,
     workspace_id: str | None = None,
 ) -> str:
-    cust_name = (customer or {}).get("name") or "Unknown"
-    company = (customer or {}).get("company") or "Unknown"
-    industry = (slots.get("industry") or (customer or {}).get("industry") or "B2B").replace("_", " ")
+    is_placeholder = _is_placeholder_customer(customer)
+    cust_name = _display_customer_name(customer, default="Unknown")
+    company = _display_company_name(customer, default="Unknown")
+    industry = (
+        slots.get("industry")
+        or (None if is_placeholder else (customer or {}).get("industry"))
+        or "B2B"
+    ).replace("_", " ")
     city = (customer or {}).get("city") or "India"
     title = slots.get("role") or (customer or {}).get("title") or "Contact"
     stage = slots.get("stage") or (deal or {}).get("stage") or "qualified"
@@ -793,8 +876,9 @@ def _build_coach_prompt(
     prob_pct = f"{int(round(float(conversion.get('probability', 0.5)) * 100))}%"
     tier = conversion.get("tier", "B")
     top_win = best_windows[0]["window"] if best_windows else "Tue–Thu 11:00–13:00 IST"
-    notes_txt = " | ".join(n.get("body", "") for n in recent_notes[:3]) or (deal or {}).get("last_note") or "None"
-    enr_summary = (enrichment or {}).get("summary") or "None"
+    raw_notes_txt = " | ".join(n.get("body", "") for n in recent_notes[:3]) or (deal or {}).get("last_note") or "None"
+    notes_txt = _scrub_placeholder_text(raw_notes_txt) or "None"
+    enr_summary = "None" if is_placeholder else ((enrichment or {}).get("summary") or "None")
     history_lines = "\n".join(
         f"- {m['role']}: {m['content']}" for m in recent_messages[-4:]
     ) or "None yet"
@@ -1024,6 +1108,7 @@ def _try_match_customer_from_message(
         all_customers = rows_to_dicts(
             conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
         )
+    all_customers = [c for c in all_customers if not _is_placeholder_customer(c)]
     res = planner.match_customer_records(ExtractedCustomer(), all_customers, transcript=message)
     if res.match is not None:
         return next((c for c in all_customers if int(c["id"]) == res.match.customer_id), None)
@@ -1152,6 +1237,15 @@ _NON_COMPANY_WORDS = frozenset(
         "logistics",
         "education",
         "finance",
+        "unknown",
+        "unnamed",
+        "none",
+        "nothing",
+        "not",
+        "unsure",
+        "tbd",
+        "account",
+        "prospect",
     }
 )
 
@@ -1321,21 +1415,24 @@ def _extract_company_from_message(msg: str) -> str | None:
         return None
 
     explicit_patterns = (
-        r"\b(?:he|she|they)(?:'s|'re|\s+(?:is|are|was|were|works|work|working))\s+(?:from|at|with|for)\s+(.+)",
-        r"\b(?:his|her|their)\s+company(?:\s+name)?\s*(?:is|=|:)\s*(.+)",
-        r"\bcompany(?:\s+name)?\s*(?:is|=|:)\s*(.+)",
+        (
+            False,
+            r"\b(?:he|she|they)(?:'s|'re|\s+(?:is|are|was|were|works|work|working))\s+(?:from|at|with|for)\s+(.+)",
+        ),
+        (True, r"\b(?:his|her|their)\s+company(?:\s+name)?\s*(?:is|=|:)\s*(.+)"),
+        (True, r"\bcompany(?:\s+name)?\s*(?:is|=|:)\s*(.+)"),
     )
 
-    candidates: list[tuple[bool, str]] = []
-    for pat in explicit_patterns:
+    candidates: list[tuple[bool, bool, str]] = []
+    for is_company_label, pat in explicit_patterns:
         m = re.search(pat, text, flags=re.IGNORECASE)
         if m:
-            candidates.append((True, m.group(1)))
+            candidates.append((True, is_company_label, m.group(1)))
 
     for m_from in re.finditer(r"\bfrom\s+(.+)", text, flags=re.IGNORECASE):
-        candidates.append((False, m_from.group(1)))
+        candidates.append((False, False, m_from.group(1)))
 
-    for is_explicit, raw_tail in candidates:
+    for is_explicit, is_company_label, raw_tail in candidates:
         tail = raw_tail.strip()
         # Cut at punctuation boundaries (preserve internal dots like Pvt. or Co. only before space+lower/end)
         tail = re.split(r"[,;!?()\n]", tail, maxsplit=1)[0]
@@ -1378,11 +1475,13 @@ def _extract_company_from_message(msg: str) -> str | None:
             continue
 
         if is_explicit:
-            if has_suffix or cap_count >= 1:
-                return sanitized
+            if has_suffix or cap_count >= 1 or is_company_label:
+                if not _is_placeholder_company(sanitized):
+                    return sanitized
         else:
             if has_suffix or (len(words) >= 2 and cap_count >= 2):
-                return sanitized
+                if not _is_placeholder_company(sanitized):
+                    return sanitized
 
     return None
 
@@ -1508,6 +1607,8 @@ def _fuzzy_match_customer_by_company(
     best_cust: dict[str, Any] | None = None
 
     for cust in all_customers:
+        if _is_placeholder_customer(cust):
+            continue
         c_core_str, c_core_set, c_full_str = _company_similarity_keys(cust.get("company"))
         if not c_core_str and not c_full_str:
             continue
@@ -2108,11 +2209,25 @@ def reply(
         )
         if deal is not None and deal_id is None:
             deal_id = int(deal["id"])
+        placeholder_renamed = False
+        if cust is not None and (
+            _is_placeholder_customer(cust) or _is_placeholder_name(cust.get("name"))
+        ):
+            cust, deal, renamed_now = _rename_placeholder_if_captured(
+                conn,
+                cust,
+                deal,
+                clean_msg,
+                provisional_slots,
+                prior_rep_msgs=prior_rep_msgs,
+                workspace_id=eff_ws,
+            )
+            placeholder_renamed = placeholder_renamed or renamed_now
         if cust is not None and sess.get("customer_id") is None:
             if created_new_prospect:
                 if provisional_slots.get("stage") is None:
                     provisional_slots["stage"] = deal.get("stage") if deal else "qualified"
-            else:
+            elif not _is_placeholder_customer(cust):
                 # Existing CRM account matched: hydrate empty slots from CRM customer/deal
                 crm_slots = _init_slots(cust, deal)
                 for k, v in crm_slots.items():
@@ -2199,23 +2314,21 @@ def reply(
 
         # Merge LLM slot updates on top of deterministic extraction
         final_slots = _normalize_slot_updates(provisional_slots, turn.slot_updates)
-        # Rename a placeholder prospect to the captured decision maker's name.
-        if cust is not None and final_slots.get("decision_maker_name"):
-            dm_capture = str(final_slots["decision_maker_name"])
-            cur_cname = str(cust.get("name") or "")
-            if cur_cname == "" or cur_cname == "New prospect" or cur_cname.endswith(" Contact"):
-                with get_conn() as conn:
-                    if eff_ws is not None:
-                        conn.execute(
-                            "UPDATE customers SET name = ? WHERE id = ? AND workspace_id = ?",
-                            (dm_capture, int(cust["id"]), eff_ws),
-                        )
-                    else:
-                        conn.execute(
-                            "UPDATE customers SET name = ? WHERE id = ?",
-                            (dm_capture, int(cust["id"])),
-                        )
-                cust["name"] = dm_capture
+        # Rename a placeholder prospect when a real company or contact name is captured.
+        if cust is not None and (
+            _is_placeholder_customer(cust) or _is_placeholder_name(cust.get("name"))
+        ):
+            with get_conn() as conn:
+                cust, deal, renamed_post = _rename_placeholder_if_captured(
+                    conn,
+                    cust,
+                    deal,
+                    clean_msg,
+                    final_slots,
+                    prior_rep_msgs=prior_rep_msgs,
+                    workspace_id=eff_ws,
+                )
+            placeholder_renamed = placeholder_renamed or renamed_post
         final_conv = _score_conversion(
             final_slots, cust, deal, prev_probability=prev_prob, workspace_id=eff_ws
         )
@@ -2385,7 +2498,11 @@ def reply(
 
     # Auto-sync when customer is linked and either brief_complete or captured slots differ from synced_state
     prev_synced_slots = (synced_state or {}).get("slots")
-    if cust is not None and (conv_state == "brief_complete" or final_slots != prev_synced_slots):
+    if cust is not None and (
+        conv_state == "brief_complete"
+        or final_slots != prev_synced_slots
+        or placeholder_renamed
+    ):
         sync_res = sync_to_crm(session_id, workspace_id=eff_ws)
         synced_sess = sync_res.get("session") or {}
         if synced_sess.get("customer"):
@@ -2437,6 +2554,127 @@ def _split_reply_for_stream(text: str) -> list[str]:
     return out
 
 
+def _extract_prospect_identity_from_message(msg: str) -> tuple[str | None, str | None]:
+    """Extract (person_name, company_name) from a rep utterance when explicitly stated."""
+    cleaned = clean_transcript(msg or "")
+    if not cleaned:
+        return None, None
+
+    company = _extract_company_from_message(cleaned)
+    person = _extract_person_name_from_message(cleaned)
+
+    if not company:
+        m = _NEW_PROSPECT_RE.search(cleaned)
+        if m:
+            cand_comp = _sanitize_company_name(m.group(2).strip(" .,;"))
+            if cand_comp and not _is_placeholder_company(cand_comp):
+                company = cand_comp
+            if not person:
+                person = _sanitize_person_name(m.group(1).strip(" .,;"))
+        else:
+            m_low = _NEW_PROSPECT_LOWER_RE.search(cleaned)
+            if m_low:
+                cand_name = m_low.group(1).strip(" .,;")
+                cand_comp = m_low.group(2).strip(" .,;")
+                if cand_name.lower() not in _PERSON_STOPWORDS and len(cand_comp) >= 2:
+                    san_comp = _sanitize_company_name(cand_comp)
+                    if san_comp and not _is_placeholder_company(san_comp):
+                        company = san_comp
+                    if not person:
+                        person = _sanitize_person_name(cand_name)
+        if not company:
+            m2 = _COMPANY_ONLY_RE.search(cleaned)
+            if m2:
+                san_comp = _sanitize_company_name(m2.group(1).strip(" .,;"))
+                if san_comp and not _is_placeholder_company(san_comp):
+                    company = san_comp
+
+    if person and _is_placeholder_name(person):
+        person = None
+    if company and _is_placeholder_company(company):
+        company = None
+    return person, company
+
+
+def _rename_placeholder_if_captured(
+    conn: Any,
+    cust: dict[str, Any] | None,
+    deal: dict[str, Any] | None,
+    clean_msg: str,
+    slots: dict[str, Any] | None,
+    prior_rep_msgs: list[str] | None = None,
+    workspace_id: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+    """Rename a placeholder customer (and its placeholder deal title) once a real company or contact name is captured."""
+    if cust is None:
+        return cust, deal, False
+
+    cur_name = str(cust.get("name") or "").strip()
+    cur_company = str(cust.get("company") or "").strip()
+    needs_company = _is_placeholder_company(cur_company)
+    needs_name = _is_placeholder_name(cur_name)
+    if not needs_company and not needs_name:
+        return cust, deal, False
+
+    captured_person, captured_company = _extract_prospect_identity_from_message(clean_msg)
+    if not needs_company:
+        captured_company = None
+
+    if needs_name and not captured_person:
+        dm_capture = str((slots or {}).get("decision_maker_name") or "").strip()
+        if dm_capture and not _is_placeholder_name(dm_capture):
+            captured_person = dm_capture
+        elif captured_company and prior_rep_msgs:
+            for prev_msg in prior_rep_msgs:
+                p_prev = _extract_person_name_from_message(prev_msg)
+                if p_prev and not _is_placeholder_name(p_prev):
+                    captured_person = p_prev
+                    break
+
+    new_company = captured_company if (needs_company and captured_company) else cur_company
+    new_name = cur_name
+    if needs_name:
+        if captured_person and not _is_placeholder_name(captured_person):
+            new_name = captured_person
+        elif needs_company and captured_company:
+            new_name = f"{captured_company} Contact"
+
+    if new_company == cur_company and new_name == cur_name:
+        return cust, deal, False
+
+    if workspace_id is not None:
+        conn.execute(
+            "UPDATE customers SET name = ?, company = ? WHERE id = ? AND workspace_id = ?",
+            (new_name, new_company, int(cust["id"]), workspace_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE customers SET name = ?, company = ? WHERE id = ?",
+            (new_name, new_company, int(cust["id"])),
+        )
+    cust["name"] = new_name
+    cust["company"] = new_company
+
+    if deal is not None and needs_company and captured_company:
+        old_title = str(deal.get("title") or "")
+        if not old_title or _PLACEHOLDER_COMPANY_TEXT_RE.search(old_title):
+            prof = profile_mod.get_profile(workspace_id)
+            new_title = profile_mod.format_deal_title(captured_company, prof)
+            if workspace_id is not None:
+                conn.execute(
+                    "UPDATE deals SET title = ? WHERE id = ? AND workspace_id = ?",
+                    (new_title, int(deal["id"]), workspace_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE deals SET title = ? WHERE id = ?",
+                    (new_title, int(deal["id"])),
+                )
+            deal["title"] = new_title
+
+    return cust, deal, True
+
+
 def _prospect_fallback_if_needed(
     conn: Any,
     session_id: str,
@@ -2448,12 +2686,13 @@ def _prospect_fallback_if_needed(
     n_rep_msgs: int,
     workspace_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
-    """Ensure every call has a CRM account: create a prospect when the rep never named a company."""
+    """Create a placeholder CRM account only when real deal signal has been captured."""
+    _ = (session_id, n_rep_msgs)
     if cust is not None:
         return cust, False
     dm_name = str(slots.get("decision_maker_name") or "").strip() or None
     has_signal = any(slots.get(k) not in (None, "", [], {}) for k in _HAS_SIGNAL_SLOTS)
-    if not has_signal and n_rep_msgs < 2:
+    if not has_signal:
         return cust, False
 
     person: str | None = None
@@ -2600,6 +2839,7 @@ def _finalize_stream_turn(
         )
         if deal is not None and deal_id is None:
             deal_id = int(deal["id"])
+        placeholder_renamed = False
         if customer_id is None:
             _cust_fb, _created_fb = _prospect_fallback_if_needed(
                 conn,
@@ -2620,25 +2860,40 @@ def _finalize_stream_turn(
                     deal_id = int(deal["id"])
                 if provisional_slots.get("stage") is None:
                     provisional_slots["stage"] = deal.get("stage") if deal else "qualified"
+        if cust is not None and (
+            _is_placeholder_customer(cust) or _is_placeholder_name(cust.get("name"))
+        ):
+            cust, deal, renamed_now = _rename_placeholder_if_captured(
+                conn,
+                cust,
+                deal,
+                clean_msg,
+                provisional_slots,
+                prior_rep_msgs=prior_rep_msgs,
+                workspace_id=eff_ws,
+            )
+            placeholder_renamed = placeholder_renamed or renamed_now
 
     best_windows = best_time(deal, cust)
     earlier_questions = _collect_asked_questions(existing_msgs)
     seen_norm_qs = {_normalize_question(q) for q in earlier_questions if _normalize_question(q)}
 
     final_slots = _normalize_slot_updates(provisional_slots, turn.slot_updates)
-    # A prospect created above may have been given the decision maker name after the fact.
-    if cust is not None and final_slots.get("decision_maker_name"):
-        dm_name = str(final_slots["decision_maker_name"])
-        if str(cust.get("name") or "").endswith("Contact") or str(cust.get("name")) in ("New prospect", ""):
-            with get_conn() as conn:
-                if eff_ws is not None:
-                    conn.execute(
-                        "UPDATE customers SET name = ? WHERE id = ? AND workspace_id = ?",
-                        (dm_name, int(cust["id"]), eff_ws),
-                    )
-                else:
-                    conn.execute("UPDATE customers SET name = ? WHERE id = ?", (dm_name, int(cust["id"])))
-            cust["name"] = dm_name
+    # Rename a placeholder prospect when a real company or contact name is captured.
+    if cust is not None and (
+        _is_placeholder_customer(cust) or _is_placeholder_name(cust.get("name"))
+    ):
+        with get_conn() as conn:
+            cust, deal, renamed_post = _rename_placeholder_if_captured(
+                conn,
+                cust,
+                deal,
+                clean_msg,
+                final_slots,
+                prior_rep_msgs=prior_rep_msgs,
+                workspace_id=eff_ws,
+            )
+        placeholder_renamed = placeholder_renamed or renamed_post
 
     final_conv = _score_conversion(
         final_slots, cust, deal, prev_probability=prev_prob, workspace_id=eff_ws
@@ -2770,7 +3025,11 @@ def _finalize_stream_turn(
         workspace_id=eff_ws,
     )
     prev_synced_slots = (synced_state or {}).get("slots")
-    if cust is not None and (conv_state == "brief_complete" or final_slots != prev_synced_slots):
+    if cust is not None and (
+        conv_state == "brief_complete"
+        or final_slots != prev_synced_slots
+        or placeholder_renamed
+    ):
         sync_res = sync_to_crm(session_id, workspace_id=eff_ws)
         synced_sess = sync_res.get("session") or {}
         if synced_sess.get("customer"):
@@ -2892,6 +3151,20 @@ def _build_coach_turn_prompt(
                             "UPDATE coach_sessions SET deal_id = ? WHERE id = ?",
                             (int(deal["id"]), session_id),
                         )
+        elif _is_placeholder_customer(cust) or _is_placeholder_name(cust.get("name")):
+            cust, deal, _ = _rename_placeholder_if_captured(
+                conn,
+                cust,
+                deal,
+                clean_msg,
+                provisional_slots,
+                prior_rep_msgs=[
+                    str(m["content"])
+                    for m in reversed(existing_msgs)
+                    if m.get("role") == "rep" and m.get("content")
+                ],
+                workspace_id=eff_ws,
+            )
 
     provisional_conv = _score_conversion(
         provisional_slots, cust, deal, prev_probability=prev_prob, workspace_id=eff_ws
@@ -3222,7 +3495,7 @@ def schedule(
                     "SELECT name FROM customers WHERE id = ?", (sess["customer_id"],)
                 ).fetchone()
             if c_row and c_row["name"]:
-                cust_name = c_row["name"]
+                cust_name = _display_customer_name({"name": c_row["name"]}, default="Customer")
 
         att_clean = (attendees or "").strip() or cust_name
         deal_id = sess.get("deal_id")
@@ -3286,7 +3559,7 @@ def save_note(
     private_notes = ((session_payload.get("notes") or {}).get("private_notes") or "").strip()
     if not private_notes:
         cust = session_payload.get("customer") or {}
-        comp = cust.get("company") or "prospect"
+        comp = _display_company_name(cust, default="the account")
         private_notes = f"Private sales coach summary for {comp}."
 
     ts = now_iso()
@@ -3500,7 +3773,7 @@ def sync_to_crm(
         dm_name = clean_transcript((slots.get("decision_maker_name") or "").strip()) or ""
         if not dm_name:
             c_name = clean_transcript((cust.get("name") or "").strip())
-            if c_name and c_name.lower() not in ("new prospect", "unnamed account contact") and not c_name.endswith(" Contact"):
+            if c_name and not _is_placeholder_name(c_name):
                 dm_name = c_name
         dm_role = clean_transcript(slot_role or (cust.get("title") or "").strip())
         if dm_role == "Decision Maker":
@@ -3551,10 +3824,14 @@ def sync_to_crm(
         if next_step_clean:
             summary_parts.append(f"Next step: {next_step_clean}")
 
-        private_summary = clean_transcript((notes_obj.get("private_notes") or "").strip())
-        acct_label = clean_transcript(cust.get("company") or cust.get("name") or "") or (
-            cust.get("company") or cust.get("name")
+        private_summary = _scrub_placeholder_text(
+            clean_transcript((notes_obj.get("private_notes") or "").strip())
         )
+        raw_acct_label = (
+            _display_company_name(cust, default="")
+            or _display_customer_name(cust, default="the account")
+        )
+        acct_label = clean_transcript(raw_acct_label) or raw_acct_label
         if summary_parts and private_summary:
             note_body = (
                 f"AI Conversation Sync ({acct_label}): "
