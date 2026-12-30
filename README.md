@@ -245,6 +245,15 @@ The **Coach** tab supports hands-free, multi-turn voice calls powered by **Sarva
 
 ---
 
+## CSV import/export
+
+Workspace owners and managers can bulk-import existing leads, and any authenticated workspace member can export CRM data as Excel-friendly CSV (UTF-8 BOM + CRLF):
+
+- **`POST /api/import/csv`** (owner/manager only; `403` for reps): accepts multipart `file` (≤ 5 MB, ≤ 5,000 rows) and optional `?dry_run=true` query flag. Supports common header aliases (`Contact Name`, `Company Name`, `Mobile`, `Email Address`, `Deal Value`, `Deal Stage`, `Headcount`, etc.), INR/shorthand amounts (`₹35,000`, `35000`, `35k`), and per-workspace duplicate detection by email, digits-only phone, or `(company, name)`. With `dry_run=true`, validates and previews without writing; otherwise creates customers (`source='csv_import'`), deals titled via the workspace product profile, and notes in a single transaction.
+- **`GET /api/export/csv?entity=customers`** (any logged-in member): exports workspace-scoped rows ordered by ID for `entity` ∈ `customers`, `deals`, `notes`, `activities` as `groundvoice-{entity}-{YYYYMMDD}.csv`.
+
+---
+
 ## Running Tests
 
 ```bash
