@@ -15,6 +15,7 @@ from app import config, live_stt
 from app.main import app
 from scripts.seed import seed_db
 from scripts.train import train_and_save
+from tests.auth_support import authenticate
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -36,6 +37,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.delenv("LIVE_STT_PREFIX_PADDING_MS", raising=False)
     seed_db(db_path=db_file)
     with TestClient(app) as tc:
+        authenticate(tc)
         yield tc
 
 

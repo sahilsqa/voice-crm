@@ -12,27 +12,32 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app import coach, crm, live_stt, llm, planner, predict, prep, profile, stt, tts
+from app import auth, coach, crm, live_stt, llm, planner, predict, prep, profile, stt, tts
 from app.config import BASE_DIR, detect_engines, get_db_path, get_port
 from app.db import get_conn, init_db, row_to_dict
 from app.models import (
+    AcceptInviteRequest,
     ApplyTemplateRequest,
     CoachReplyRequest,
     CoachScheduleRequest,
     CoachStartRequest,
     ConfirmPlanRequest,
+    CreateInviteRequest,
     CreateMeetingRequest,
     CreateProspectRequest,
+    LoginRequest,
     NoteRequest,
     PrepBrief,
     ProductProfileUpdate,
+    SignupRequest,
     TTSRequest,
     UpdateActivityRequest,
+    UpdateMemberRequest,
 )
 
 logger = logging.getLogger("groundvoice.api")
@@ -86,6 +91,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(auth.AuthMiddleware)
+
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -93,6 +100,14 @@ if STATIC_DIR.exists():
 @app.get("/", include_in_schema=False)
 def serve_spa() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/login", include_in_schema=False)
+@app.get("/signup", include_in_schema=False)
+@app.get("/invite/{token}", include_in_schema=False)
+def serve_login(token: str | None = None) -> FileResponse:
+    _ = token
+    return FileResponse(str(STATIC_DIR / "login.html"))
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -109,6 +124,168 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.post("/api/auth/signup")
+def auth_signup(request: Request, payload: dict[str, Any] = Body(...)) -> JSONResponse:
+    try:
+        parsed = SignupRequest.model_validate(payload)
+        ip = request.client.host if request.client else None
+        ua = request.headers.get("user-agent")
+        token, result = auth.signup_owner(
+            email=parsed.email,
+            password=parsed.password,
+            name=parsed.name,
+            workspace_name=parsed.workspace_name,
+            ip=ip,
+            user_agent=ua,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    resp = JSONResponse(status_code=201, content=result)
+    auth.set_session_cookie(resp, token)
+    return resp
+
+
+@app.post("/api/auth/login")
+def auth_login(request: Request, payload: dict[str, Any] = Body(...)) -> JSONResponse:
+    try:
+        parsed = LoginRequest.model_validate(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        ip = request.client.host if request.client else None
+        ua = request.headers.get("user-agent")
+        token, result = auth.login_user(
+            email=parsed.email,
+            password=parsed.password,
+            ip=ip,
+            user_agent=ua,
+        )
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    resp = JSONResponse(status_code=200, content=result)
+    auth.set_session_cookie(resp, token)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request) -> JSONResponse:
+    token = request.cookies.get(auth.COOKIE_NAME)
+    if token:
+        auth.revoke_session(token)
+    resp = JSONResponse(status_code=200, content={"ok": True})
+    auth.clear_session_cookie(resp)
+    return resp
+
+
+@app.get("/api/me")
+def get_me(request: Request) -> dict[str, Any]:
+    user = auth.current_user_from_request(request)
+    prof = profile.get_profile()
+    return {
+        "user": user,
+        "workspace": request.state.workspace,
+        "role": request.state.role,
+        "profile": {
+            "product_name": prof["product_name"],
+            "crm_label": prof["crm_label"],
+        },
+    }
+
+
+@app.get("/api/workspace/members")
+def workspace_members(request: Request) -> dict[str, Any]:
+    ws_id = request.state.workspace["id"]
+    return {"members": auth.list_workspace_members(ws_id)}
+
+
+@app.patch("/api/workspace/members/{user_id}")
+def workspace_update_member(
+    user_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    auth.require_role(request.state.role, "owner")
+    try:
+        parsed = UpdateMemberRequest.model_validate(payload)
+        updated = auth.update_member(
+            workspace_id=request.state.workspace["id"],
+            target_user_id=user_id,
+            role=parsed.role,
+            status=parsed.status,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return {"member": updated}
+
+
+@app.post("/api/workspace/invites")
+def workspace_create_invite(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+) -> JSONResponse:
+    auth.require_role(request.state.role, "owner", "manager")
+    user = auth.current_user_from_request(request)
+    try:
+        parsed = CreateInviteRequest.model_validate(payload)
+        created = auth.create_invite(
+            workspace_id=request.state.workspace["id"],
+            invited_by=user["id"],
+            actor_role=request.state.role,
+            email=parsed.email,
+            role=parsed.role,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return JSONResponse(status_code=201, content=created)
+
+
+@app.get("/api/workspace/invites")
+def workspace_list_invites(request: Request) -> dict[str, Any]:
+    auth.require_role(request.state.role, "owner", "manager")
+    return {"invites": auth.list_pending_invites(request.state.workspace["id"])}
+
+
+@app.delete("/api/workspace/invites/{invite_id}")
+def workspace_delete_invite(invite_id: str, request: Request) -> dict[str, Any]:
+    auth.require_role(request.state.role, "owner", "manager")
+    try:
+        return auth.revoke_invite(request.state.workspace["id"], invite_id)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.post("/api/invites/{token}/accept")
+def invite_accept(
+    token: str,
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+) -> JSONResponse:
+    try:
+        parsed = AcceptInviteRequest.model_validate(payload)
+        ip = request.client.host if request.client else None
+        ua = request.headers.get("user-agent")
+        session_token, result = auth.accept_invite(
+            token=token,
+            name=parsed.name,
+            password=parsed.password,
+            ip=ip,
+            user_agent=ua,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    resp = JSONResponse(status_code=200, content=result)
+    auth.set_session_cookie(resp, session_token)
+    return resp
+
+
 @app.get("/api/profile")
 def get_product_profile() -> dict[str, Any]:
     meta = profile.get_profile_meta()
@@ -119,7 +296,11 @@ def get_product_profile() -> dict[str, Any]:
 
 
 @app.put("/api/profile")
-def update_product_profile(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def update_product_profile(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    auth.require_role(request.state.role, "owner", "manager")
     try:
         parsed = ProductProfileUpdate.model_validate(payload)
         updates = parsed.model_dump(exclude_unset=True)
@@ -139,7 +320,11 @@ def get_profile_templates() -> dict[str, Any]:
 
 
 @app.post("/api/profile/apply-template")
-def apply_profile_template(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+def apply_profile_template(
+    request: Request,
+    payload: dict[str, Any] = Body(default={}),
+) -> dict[str, Any]:
+    auth.require_role(request.state.role, "owner", "manager")
     try:
         parsed = ApplyTemplateRequest.model_validate(payload)
     except ValidationError as exc:
@@ -190,6 +375,11 @@ async def websocket_stt(
     websocket: WebSocket,
     lang: str | None = Query(default=None),
 ) -> None:
+    session_ctx = auth.authenticate_websocket(websocket)
+    if session_ctx is None:
+        await websocket.accept()
+        await websocket.close(code=4401, reason="Not authenticated")
+        return
     await live_stt.relay_websocket(websocket, language_code=lang)
 
 

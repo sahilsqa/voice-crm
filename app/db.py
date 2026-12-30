@@ -160,6 +160,58 @@ CREATE TABLE IF NOT EXISTS product_profiles (
     discovery_questions TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL UNIQUE,
+    plan_tier TEXT NOT NULL DEFAULT 'trial',
+    seat_limit INTEGER NOT NULL DEFAULT 3,
+    trial_ends_at TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT,
+    last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS memberships (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner','manager','rep')),
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT,
+    UNIQUE (workspace_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    created_at TEXT,
+    expires_at TEXT,
+    revoked_at TEXT,
+    ip TEXT,
+    user_agent TEXT
+);
+
+CREATE TABLE IF NOT EXISTS invites (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner','manager','rep')),
+    token_hash TEXT NOT NULL UNIQUE,
+    invited_by TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    accepted_at TEXT,
+    created_at TEXT
+);
 """
 
 

@@ -17,26 +17,12 @@
     local: "Local rules",
   };
 
-  function loadStoredRep() {
-    try {
-      const saved = window.localStorage.getItem("gv_rep");
-      if (saved && saved.trim()) return saved.trim();
-    } catch (_e) {
-      // ignore storage errors
-    }
-    return "Priya";
-  }
-
-  function saveStoredRep(name) {
-    try {
-      window.localStorage.setItem("gv_rep", name);
-    } catch (_e) {
-      // ignore storage errors
-    }
-  }
-
   const state = {
-    rep: loadStoredRep(),
+    rep: "",
+    user: null,
+    workspace: null,
+    role: null,
+    profile: null,
     health: null,
     stats: null,
     activeScreen: "home",
@@ -238,6 +224,12 @@
 
   async function apiJson(url, options) {
     const resp = await fetch(url, options);
+    if (resp.status === 401) {
+      window.location.replace("/login");
+      const err = new Error("Not authenticated");
+      err.status = 401;
+      throw err;
+    }
     let data = null;
     try {
       data = await resp.json();
@@ -310,13 +302,52 @@
       .join("");
   }
 
-  // --- Rep Popover & Health/Stats ---
+  // --- Rep Popover, Auth Boot & Health/Stats ---
   function syncRepUi() {
-    const name = state.rep || "Priya";
+    const name = (state.user && state.user.name) || state.rep || "";
     const initNode = el("rep-initial");
+    const headerNameNode = el("header-user-name");
     const inpNode = el("rep-name-input");
-    if (initNode) initNode.textContent = initialOf(name);
+    const metaNode = el("popover-account-meta");
+    if (initNode) initNode.textContent = name ? initialOf(name) : "";
+    if (headerNameNode) headerNameNode.textContent = name;
     if (inpNode && inpNode.value !== name) inpNode.value = name;
+    if (metaNode) {
+      const parts = [];
+      if (state.workspace && state.workspace.name) parts.push(state.workspace.name);
+      if (state.role) parts.push(state.role);
+      metaNode.textContent = parts.join(" · ");
+    }
+  }
+
+  async function loadMe() {
+    const resp = await fetch("/api/me");
+    if (resp.status === 401) {
+      window.location.replace("/login");
+      return null;
+    }
+    if (!resp.ok) {
+      window.location.replace("/login");
+      return null;
+    }
+    const me = await resp.json();
+    state.user = me.user || null;
+    state.workspace = me.workspace || null;
+    state.role = me.role || null;
+    state.profile = me.profile || null;
+    state.rep = (me.user && me.user.name) || "";
+    syncRepUi();
+    renderHomeGreeting();
+    return me;
+  }
+
+  async function signOut() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch (_err) {
+      // redirect even on network hiccup
+    }
+    window.location.replace("/login");
   }
 
   function toggleRepPopover(forceState) {
@@ -326,13 +357,6 @@
     const willOpen = typeof forceState === "boolean" ? forceState : pop.classList.contains("hidden");
     pop.classList.toggle("hidden", !willOpen);
     btn.setAttribute("aria-expanded", String(willOpen));
-    if (willOpen) {
-      const inp = el("rep-name-input");
-      if (inp) {
-        inp.focus();
-        inp.select();
-      }
-    }
   }
 
   async function loadHealthAndStats() {
@@ -4344,7 +4368,7 @@
     const greetEl = el("home-greeting");
     const dateEl = el("home-date-pill");
     if (greetEl) {
-      greetEl.textContent = `Hi, ${state.rep}`;
+      greetEl.textContent = state.rep ? `Hi, ${state.rep}` : "Hi";
     }
     if (dateEl) {
       dateEl.textContent = new Date().toLocaleDateString("en-IN", {
@@ -5559,8 +5583,9 @@
   // ===========================================================================
   // INIT
   // ===========================================================================
-  function init() {
-    syncRepUi();
+  async function init() {
+    const me = await loadMe();
+    if (!me) return;
 
     // Brand link -> Home command center
     el("brand-link").addEventListener("click", (ev) => {
@@ -5574,19 +5599,10 @@
       toggleRepPopover();
     });
 
-    el("rep-name-input").addEventListener("input", (ev) => {
-      const val = ev.target.value.trim();
-      state.rep = val || "Priya";
-      el("rep-initial").textContent = initialOf(state.rep);
-      saveStoredRep(state.rep);
-      renderHomeGreeting(state.dashboard);
-    });
-
-    el("rep-name-input").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === "Escape") {
-        toggleRepPopover(false);
-      }
-    });
+    const signOutBtn = el("btn-sign-out");
+    if (signOutBtn) {
+      signOutBtn.addEventListener("click", () => signOut());
+    }
 
     document.addEventListener("click", (ev) => {
       const pop = el("rep-popover");
