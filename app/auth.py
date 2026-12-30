@@ -338,6 +338,8 @@ def is_public_api_route(method: str, path: str) -> bool:
         return True
     if upper in ("GET", "HEAD") and path == "/api/health":
         return True
+    if upper == "GET" and path == "/api/integrations/google/callback":
+        return True
     if upper == "POST" and path in (
         "/api/auth/signup",
         "/api/auth/login",

@@ -78,7 +78,11 @@ CREATE TABLE IF NOT EXISTS events (
     start_at TEXT,
     end_at TEXT,
     attendees TEXT,
-    created_at TEXT
+    created_at TEXT,
+    google_event_id TEXT,
+    google_html_link TEXT,
+    google_synced_at TEXT,
+    google_sync_error TEXT
 );
 
 CREATE TABLE IF NOT EXISTS enrichments (
@@ -212,6 +216,29 @@ CREATE TABLE IF NOT EXISTS invites (
     accepted_at TEXT,
     created_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS google_calendar_accounts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL,
+    google_email TEXT,
+    access_token TEXT,
+    refresh_token TEXT,
+    token_expires_at TEXT,
+    calendar_id TEXT NOT NULL DEFAULT 'primary',
+    created_at TEXT,
+    updated_at TEXT,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS google_oauth_states (
+    nonce TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT
+);
 """
 
 
@@ -257,6 +284,10 @@ def init_db(db_path: Path | None = None) -> None:
         _ensure_column(conn, "coach_sessions", "asked_slots", "TEXT")
         _ensure_column(conn, "coach_sessions", "last_asked_slot", "TEXT")
         _ensure_column(conn, "coach_sessions", "synced_state", "TEXT")
+        _ensure_column(conn, "events", "google_event_id", "TEXT")
+        _ensure_column(conn, "events", "google_html_link", "TEXT")
+        _ensure_column(conn, "events", "google_synced_at", "TEXT")
+        _ensure_column(conn, "events", "google_sync_error", "TEXT")
         conn.execute(
             """
             INSERT OR IGNORE INTO product_profiles (

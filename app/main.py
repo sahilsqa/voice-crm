@@ -10,15 +10,16 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import quote
 
 import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app import auth, coach, crm, live_stt, llm, planner, predict, prep, profile, stt, tts
-from app.config import BASE_DIR, detect_engines, get_db_path, get_port
+from app import auth, coach, crm, gcal, live_stt, llm, planner, predict, prep, profile, stt, tts
+from app.config import BASE_DIR, detect_engines, get_db_path, get_port, is_google_calendar_configured
 from app.db import get_conn, init_db, row_to_dict
 from app.models import (
     AcceptInviteRequest,
@@ -432,6 +433,7 @@ def note_to_plan(req: NoteRequest) -> dict[str, Any]:
 @app.post("/api/plans/{plan_id}/confirm")
 def confirm_plan(
     plan_id: str,
+    request: Request,
     req: ConfirmPlanRequest | None = Body(default=None),
 ) -> dict[str, Any]:
     body = req or ConfirmPlanRequest()
@@ -446,7 +448,7 @@ def confirm_plan(
         overrides["meeting"] = body.meeting.model_dump()
 
     try:
-        return crm.apply_plan(
+        receipt = crm.apply_plan(
             plan_id=plan_id,
             customer_id=body.customer_id,
             overrides=overrides or None,
@@ -455,6 +457,24 @@ def confirm_plan(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    user = getattr(request.state, "user", None)
+    if user and not receipt.get("already") and receipt.get("event_id"):
+        try:
+            with get_conn() as conn:
+                ev_row = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM events WHERE id = ?",
+                        (int(receipt["event_id"]),),
+                    ).fetchone()
+                )
+            if ev_row:
+                pushed = gcal.push_meeting(user["id"], ev_row)
+                if pushed and pushed.get("html_link"):
+                    receipt["google_html_link"] = pushed["html_link"]
+        except Exception as exc:
+            logger.warning("Google Calendar auto-sync failed for plan %s: %s", plan_id, exc)
+    return receipt
 
 
 @app.post("/api/plans/{plan_id}/cancel")
@@ -573,10 +593,123 @@ def create_prospect(req: CreateProspectRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/api/meetings")
-def create_meeting(req: CreateMeetingRequest) -> dict[str, Any]:
+@app.get("/api/integrations/google/status")
+def google_calendar_status(request: Request) -> dict[str, Any]:
+    user = auth.current_user_from_request(request)
+    return gcal.get_status(user["id"])
+
+
+@app.get("/api/integrations/google/connect")
+def google_calendar_connect(request: Request) -> dict[str, Any]:
+    user = auth.current_user_from_request(request)
+    ws_id = request.state.workspace["id"]
+    if not is_google_calendar_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Google Calendar is not configured on this server",
+        )
     try:
-        return crm.create_meeting(
+        auth_url = gcal.build_auth_url(user["id"], ws_id)
+    except gcal.GCalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return {"auth_url": auth_url}
+
+
+@app.get("/api/integrations/google/callback")
+def google_calendar_callback(
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> RedirectResponse:
+    if error:
+        return RedirectResponse(
+            url=f"/?calendar=error&reason={quote(error, safe='')}",
+            status_code=302,
+        )
+    if not code or not state:
+        return RedirectResponse(
+            url="/?calendar=error&reason=missing_params",
+            status_code=302,
+        )
+    try:
+        gcal.handle_callback(code=code, state=state)
+    except gcal.GCalError as exc:
+        reason = quote(exc.detail or "oauth_error", safe="")
+        return RedirectResponse(
+            url=f"/?calendar=error&reason={reason}",
+            status_code=302,
+        )
+    except Exception:
+        return RedirectResponse(
+            url="/?calendar=error&reason=unexpected_error",
+            status_code=302,
+        )
+    return RedirectResponse(url="/?calendar=connected", status_code=302)
+
+
+@app.post("/api/integrations/google/disconnect")
+def google_calendar_disconnect(request: Request) -> dict[str, Any]:
+    user = auth.current_user_from_request(request)
+    gcal.disconnect(user["id"])
+    return {"ok": True}
+
+
+@app.post("/api/integrations/google/sync")
+def google_calendar_sync(request: Request) -> dict[str, int]:
+    user = auth.current_user_from_request(request)
+    return gcal.sync_upcoming_events(user["id"], limit=25)
+
+
+@app.get("/api/events/{event_id}/ics")
+def event_download_ics(event_id: int, request: Request) -> Response:
+    auth.current_user_from_request(request)
+    with get_conn() as conn:
+        ev = row_to_dict(
+            conn.execute(
+                """
+                SELECT e.*, d.title AS deal_title, d.last_note AS deal_last_note,
+                       c.name AS customer_name, c.company AS company, c.city AS city
+                FROM events e
+                LEFT JOIN deals d ON d.id = e.deal_id
+                LEFT JOIN customers c ON c.id = d.customer_id
+                WHERE e.id = ?
+                """,
+                (event_id,),
+            ).fetchone()
+        )
+    if not ev:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+
+    desc_parts: list[str] = []
+    if ev.get("customer_name") or ev.get("company"):
+        who = " — ".join(p for p in (ev.get("customer_name"), ev.get("company")) if p)
+        desc_parts.append(f"Account: {who}")
+    if ev.get("attendees"):
+        desc_parts.append(f"Attendees: {ev['attendees']}")
+    if ev.get("deal_last_note"):
+        desc_parts.append(str(ev["deal_last_note"]))
+
+    ics_content = gcal.build_ics(
+        summary=str(ev.get("title") or "Meeting"),
+        description="\n".join(desc_parts),
+        start_at=str(ev.get("start_at") or ""),
+        end_at=ev.get("end_at"),
+        location=ev.get("city"),
+        uid=f"groundvoice-event-{event_id}@groundvoice.local",
+    )
+    return Response(
+        content=ics_content,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="meeting-{event_id}.ics"',
+        },
+    )
+
+
+@app.post("/api/meetings")
+def create_meeting(request: Request, req: CreateMeetingRequest) -> dict[str, Any]:
+    try:
+        result = crm.create_meeting(
             title=req.title,
             start=req.start,
             customer_id=req.customer_id,
@@ -591,6 +724,29 @@ def create_meeting(req: CreateMeetingRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    user = getattr(request.state, "user", None)
+    if user and result.get("event"):
+        try:
+            pushed = gcal.push_meeting(
+                user["id"],
+                result["event"],
+                description=(req.notes or "").strip(),
+            )
+            with get_conn() as conn:
+                fresh_ev = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM events WHERE id = ?",
+                        (int(result["event"]["id"]),),
+                    ).fetchone()
+                )
+            if fresh_ev:
+                result["event"] = fresh_ev
+            if pushed and pushed.get("html_link"):
+                result["google_html_link"] = pushed["html_link"]
+        except Exception as exc:
+            logger.warning("Google Calendar auto-sync failed for meeting: %s", exc)
+    return result
 
 
 @app.patch("/api/activities/{activity_id}")
@@ -723,9 +879,13 @@ async def coach_voice_turn(
 
 
 @app.post("/api/coach/{session_id}/schedule")
-def coach_schedule(session_id: str, req: CoachScheduleRequest) -> dict[str, Any]:
+def coach_schedule(
+    session_id: str,
+    request: Request,
+    req: CoachScheduleRequest,
+) -> dict[str, Any]:
     try:
-        return coach.schedule(
+        result = coach.schedule(
             session_id=session_id,
             start_iso=req.start,
             title=req.title,
@@ -735,6 +895,25 @@ def coach_schedule(session_id: str, req: CoachScheduleRequest) -> dict[str, Any]
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    user = getattr(request.state, "user", None)
+    if user and result.get("event"):
+        try:
+            pushed = gcal.push_meeting(user["id"], result["event"])
+            with get_conn() as conn:
+                fresh_ev = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM events WHERE id = ?",
+                        (int(result["event"]["id"]),),
+                    ).fetchone()
+                )
+            if fresh_ev:
+                result["event"].update(fresh_ev)
+            if pushed and pushed.get("html_link"):
+                result["google_html_link"] = pushed["html_link"]
+        except Exception as exc:
+            logger.warning("Google Calendar auto-sync failed for coach schedule: %s", exc)
+    return result
 
 
 @app.post("/api/coach/{session_id}/save-note")
