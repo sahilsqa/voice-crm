@@ -3,6 +3,7 @@ node_modules/
 data/app.db
 data/app.db-shm
 data/app.db-wal
+data/.gcal.key
 .pytest_cache/
 *.log
 __pycache__/

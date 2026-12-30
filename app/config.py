@@ -261,6 +261,31 @@ def get_apollo_api_key() -> str:
     return os.environ.get("APOLLO_API_KEY", "").strip()
 
 
+def get_google_client_id() -> str:
+    return os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+
+
+def get_google_client_secret() -> str:
+    return os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+
+
+def get_public_base_url() -> str:
+    raw = os.environ.get("PUBLIC_BASE_URL", "http://localhost:3012").strip()
+    return (raw or "http://localhost:3012").rstrip("/")
+
+
+def get_google_redirect_uri() -> str:
+    return f"{get_public_base_url().rstrip('/')}/api/integrations/google/callback"
+
+
+def is_google_calendar_configured() -> bool:
+    return bool(get_google_client_id() and get_google_client_secret())
+
+
+def get_app_encryption_key() -> str:
+    return os.environ.get("APP_ENCRYPTION_KEY", "").strip()
+
+
 def detect_engines() -> dict[str, str]:
     """Return active engine names for /api/health (never exposes keys)."""
     has_fallback = bool(get_fallback_api_key())

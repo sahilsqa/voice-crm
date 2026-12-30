@@ -8,3 +8,4 @@ numpy>=1.26.0
 joblib>=1.4.0
 python-dotenv>=1.0.1
 sarvamai==0.1.52
+cryptography>=41
