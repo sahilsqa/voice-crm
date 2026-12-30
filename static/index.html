@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>GroundVoice</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%230E9F6E'/%3E%3Crect x='13' y='7' width='6' height='11' rx='3' fill='%23FFFFFF'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <header class="app-header">
@@ -574,6 +574,65 @@
               </div>
             </div>
           </section>
+
+          <!-- Section 4: Import & export -->
+          <section id="settings-section-csv" class="surface-card settings-section" aria-labelledby="settings-csv-heading">
+            <div class="settings-section-head">
+              <div>
+                <h3 id="settings-csv-heading" class="h2">Import &amp; export</h3>
+                <p class="page-sub">Bulk-import leads from a spreadsheet or download your workspace data.</p>
+              </div>
+            </div>
+
+            <div class="settings-subblock">
+              <div class="section-label" style="margin-left:0;">Import leads (CSV)</div>
+
+              <div id="csv-import-rep-hint" class="settings-hint hidden" role="note">
+                Ask an owner or manager to import leads.
+              </div>
+
+              <div id="csv-import-controls" class="csv-import-controls">
+                <div class="csv-picker-row">
+                  <label class="sr-only" for="csv-import-file">Choose CSV file</label>
+                  <input id="csv-import-file" class="field-input csv-file-input" type="file" accept=".csv,text/csv" />
+                  <a id="btn-csv-template" class="text-link csv-template-link" href="#" download="groundvoice-leads-template.csv">Download template CSV</a>
+                </div>
+                <p class="caption csv-columns-hint">
+                  Columns: name, company, phone, email, city, industry, title, notes, amount, stage — extra columns are ignored.
+                </p>
+
+                <div id="csv-import-error" class="inline-error hidden" role="alert"></div>
+
+                <div id="csv-import-preview" class="csv-preview-card hidden" aria-live="polite">
+                  <div id="csv-preview-summary" class="csv-preview-summary"></div>
+                  <div id="csv-preview-sample" class="csv-preview-sample hidden"></div>
+                  <div id="csv-preview-errors" class="csv-preview-errors hidden"></div>
+                  <div class="csv-preview-actions">
+                    <button id="btn-csv-import-commit" class="btn btn-primary btn-sm" type="button">Import leads</button>
+                    <button id="btn-csv-import-clear" class="btn btn-secondary btn-sm" type="button">Cancel</button>
+                  </div>
+                </div>
+
+                <div id="csv-import-result" class="csv-result-card hidden" role="status" aria-live="polite">
+                  <div id="csv-result-summary" class="csv-result-summary"></div>
+                  <div class="csv-result-actions">
+                    <button id="btn-csv-view-pipeline" class="btn btn-primary btn-sm" type="button">View pipeline</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-subblock csv-export-wrap">
+              <div class="section-label" style="margin-left:0;">Export</div>
+              <div id="csv-export-buttons" class="csv-export-grid">
+                <button id="btn-export-customers" class="btn btn-secondary btn-sm btn-csv-export" data-entity="customers" type="button">Customers</button>
+                <button id="btn-export-deals" class="btn btn-secondary btn-sm btn-csv-export" data-entity="deals" type="button">Deals</button>
+                <button id="btn-export-notes" class="btn btn-secondary btn-sm btn-csv-export" data-entity="notes" type="button">Notes</button>
+                <button id="btn-export-activities" class="btn btn-secondary btn-sm btn-csv-export" data-entity="activities" type="button">Activities</button>
+              </div>
+              <p class="caption" style="margin:0;">Excel-ready CSV of this workspace's data.</p>
+            </div>
+          </section>
         </div>
       </div>
     </div>
@@ -650,6 +709,7 @@
             </div>
             <div class="onboarding-actions">
               <button id="btn-ob-step2-next" class="btn btn-primary btn-full" type="submit">Continue</button>
+              <button id="btn-ob-step2-import-csv" class="btn btn-secondary btn-full" type="button">Import a CSV instead</button>
               <button id="btn-ob-step2-skip" class="text-link muted-link" type="button">Skip for now</button>
             </div>
           </form>
@@ -686,6 +746,6 @@
   <!-- Toast feedback -->
   <div id="toast-live" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

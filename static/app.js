@@ -35,6 +35,9 @@
       templates: [],
       members: [],
       googleStatus: null,
+      csvFile: null,
+      csvPreview: null,
+      csvBusy: false,
     },
 
     // Onboarding wizard state
@@ -5799,10 +5802,12 @@
     }
   }
 
-  function openSettingsSheet() {
+  function openSettingsSheet(options) {
     toggleRepPopover(false);
     const sheet = el("settings-sheet");
     if (!sheet) return;
+    const focusSection =
+      options && typeof options.focusSection === "string" ? options.focusSection : null;
     state.settings.open = true;
     sheet.classList.remove("hidden");
     document.body.classList.add("settings-open");
@@ -5814,8 +5819,35 @@
       sub.textContent = parts.join(" · ") || "Workspace configuration";
     }
     const scrollBox = sheet.querySelector(".settings-scroll");
-    if (scrollBox) scrollBox.scrollTop = 0;
-    loadSettingsData();
+    if (scrollBox && !focusSection) scrollBox.scrollTop = 0;
+
+    const scrollToTarget = (behavior) => {
+      if (!focusSection || !state.settings.open) return;
+      const target = el(focusSection);
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior, block: "start" });
+      }
+    };
+
+    const loadPromise = loadSettingsData();
+    if (focusSection) {
+      window.requestAnimationFrame(() => {
+        scrollToTarget("smooth");
+        if (focusSection === "settings-section-csv" && canManageCsvImport()) {
+          const fileInp = el("csv-import-file");
+          if (fileInp) {
+            try {
+              fileInp.focus({ preventScroll: true });
+            } catch (_err) {
+              // ignore focus errors on older browsers
+            }
+          }
+        }
+      });
+      loadPromise.finally(() => {
+        window.requestAnimationFrame(() => scrollToTarget("smooth"));
+      });
+    }
   }
 
   function closeSettingsSheet() {
@@ -5827,6 +5859,7 @@
 
   async function loadSettingsData() {
     setupInviteSection();
+    setupCsvImportSection();
     await Promise.all([
       loadSettingsProfileAndTemplates(),
       loadGoogleCalendarStatus(),
@@ -6287,6 +6320,314 @@
     }
   }
 
+  // --- Import & export (CSV) section ---
+  const CSV_TEMPLATE_CONTENT =
+    [
+      "name,company,phone,email,city,industry,title,notes,amount,stage",
+      'Rakesh Sharma,Acme Traders,+91 98765 43210,rakesh@acmetraders.in,Mumbai,Manufacturing,Director,"Interested in annual plan, wants proposal by Thursday",150000,qualified',
+    ].join("\r\n") + "\r\n";
+
+  const CSV_EXPORT_ENTITIES = ["customers", "deals", "notes", "activities"];
+
+  function canManageCsvImport() {
+    return state.role === "owner" || state.role === "manager";
+  }
+
+  function initCsvTemplateLink() {
+    const link = el("btn-csv-template");
+    if (!link) return;
+    link.href =
+      "data:text/csv;charset=utf-8," + encodeURIComponent("\ufeff" + CSV_TEMPLATE_CONTENT);
+    link.setAttribute("download", "groundvoice-leads-template.csv");
+  }
+
+  function resetCsvImportUi(clearFileInput) {
+    state.settings.csvBusy = false;
+    if (clearFileInput) {
+      state.settings.csvFile = null;
+      state.settings.csvPreview = null;
+      const fileInp = el("csv-import-file");
+      if (fileInp) {
+        fileInp.value = "";
+        fileInp.disabled = false;
+      }
+    }
+    const errBox = el("csv-import-error");
+    if (errBox) {
+      errBox.classList.add("hidden");
+      errBox.textContent = "";
+    }
+    const preview = el("csv-import-preview");
+    if (preview) preview.classList.add("hidden");
+    const sampleBox = el("csv-preview-sample");
+    if (sampleBox) {
+      sampleBox.classList.add("hidden");
+      sampleBox.innerHTML = "";
+    }
+    const errorsBox = el("csv-preview-errors");
+    if (errorsBox) {
+      errorsBox.classList.add("hidden");
+      errorsBox.innerHTML = "";
+    }
+    const result = el("csv-import-result");
+    if (result) result.classList.add("hidden");
+  }
+
+  function setupCsvImportSection() {
+    const controls = el("csv-import-controls");
+    const repHint = el("csv-import-rep-hint");
+    const allowed = canManageCsvImport();
+    if (controls) controls.classList.toggle("hidden", !allowed);
+    if (repHint) repHint.classList.toggle("hidden", allowed);
+    if (!state.settings.csvBusy) {
+      resetCsvImportUi(true);
+    }
+  }
+
+  function showCsvImportError(message) {
+    const msg = message || "Could not process CSV file.";
+    const errBox = el("csv-import-error");
+    if (errBox) {
+      errBox.textContent = msg;
+      errBox.classList.remove("hidden");
+    }
+    showToast(msg, true);
+  }
+
+  function renderCsvPreview(res) {
+    const preview = el("csv-import-preview");
+    const summaryEl = el("csv-preview-summary");
+    const sampleBox = el("csv-preview-sample");
+    const errorsBox = el("csv-preview-errors");
+    const commitBtn = el("btn-csv-import-commit");
+    const clearBtn = el("btn-csv-import-clear");
+    if (!preview || !summaryEl) return;
+
+    const total = Number(res.total || 0);
+    const valid = Number(res.valid || 0);
+    const duplicates = Number(res.duplicates || 0);
+    const invalid = Number(res.invalid || 0);
+
+    summaryEl.textContent =
+      `${total} ${total === 1 ? "row" : "rows"} · ` +
+      `${valid} valid · ` +
+      `${duplicates} ${duplicates === 1 ? "duplicate" : "duplicates"} (skipped) · ` +
+      `${invalid} invalid`;
+
+    const sample = Array.isArray(res.sample) ? res.sample.slice(0, 5) : [];
+    if (sampleBox) {
+      if (sample.length) {
+        const headerHtml = `
+          <div class="csv-sample-row csv-sample-head">
+            <span class="csv-sample-cell">Company</span>
+            <span class="csv-sample-cell">Name</span>
+            <span class="csv-sample-cell">Phone</span>
+          </div>
+        `;
+        const rowsHtml = sample
+          .map((r) => {
+            const company = r.company ? escapeHtml(r.company) : '<span class="csv-sample-muted">—</span>';
+            const name = r.name ? escapeHtml(r.name) : '<span class="csv-sample-muted">—</span>';
+            const phone = r.phone ? escapeHtml(r.phone) : '<span class="csv-sample-muted">—</span>';
+            return `
+              <div class="csv-sample-row">
+                <span class="csv-sample-cell">${company}</span>
+                <span class="csv-sample-cell">${name}</span>
+                <span class="csv-sample-cell">${phone}</span>
+              </div>
+            `;
+          })
+          .join("");
+        sampleBox.innerHTML = headerHtml + rowsHtml;
+        sampleBox.classList.remove("hidden");
+      } else {
+        sampleBox.innerHTML = "";
+        sampleBox.classList.add("hidden");
+      }
+    }
+
+    const errors = Array.isArray(res.errors) ? res.errors : [];
+    if (errorsBox) {
+      if (errors.length) {
+        const shown = errors.slice(0, 5);
+        const lines = shown.map(
+          (item) => `<div>Row ${escapeHtml(String(item.row))}: ${escapeHtml(item.error || "Invalid row")}</div>`
+        );
+        const remaining = Math.max(invalid, errors.length) - shown.length;
+        if (remaining > 0) {
+          lines.push(`<div>…and ${remaining} more ${remaining === 1 ? "error" : "errors"}</div>`);
+        }
+        errorsBox.innerHTML = lines.join("");
+        errorsBox.classList.remove("hidden");
+      } else {
+        errorsBox.innerHTML = "";
+        errorsBox.classList.add("hidden");
+      }
+    }
+
+    if (commitBtn) {
+      commitBtn.textContent = `Import ${valid} ${valid === 1 ? "lead" : "leads"}`;
+      commitBtn.disabled = valid <= 0;
+      commitBtn.classList.remove("hidden");
+    }
+    if (clearBtn) {
+      clearBtn.disabled = false;
+    }
+    preview.classList.remove("hidden");
+  }
+
+  async function handleCsvFileSelect(ev) {
+    const input = ev && ev.target ? ev.target : el("csv-import-file");
+    const file = input && input.files && input.files[0] ? input.files[0] : null;
+    resetCsvImportUi(false);
+
+    if (!file) {
+      state.settings.csvFile = null;
+      state.settings.csvPreview = null;
+      return;
+    }
+
+    if (!canManageCsvImport()) {
+      showCsvImportError("Ask an owner or manager to import leads.");
+      return;
+    }
+
+    state.settings.csvFile = file;
+    state.settings.csvPreview = null;
+    state.settings.csvBusy = true;
+
+    const preview = el("csv-import-preview");
+    const summaryEl = el("csv-preview-summary");
+    const commitBtn = el("btn-csv-import-commit");
+    const clearBtn = el("btn-csv-import-clear");
+
+    if (input) input.disabled = true;
+    if (summaryEl) summaryEl.textContent = `Checking ${file.name}…`;
+    if (commitBtn) {
+      commitBtn.disabled = true;
+      commitBtn.classList.add("hidden");
+    }
+    if (clearBtn) clearBtn.disabled = true;
+    if (preview) preview.classList.remove("hidden");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await apiJson("/api/import/csv?dry_run=true", {
+        method: "POST",
+        body: formData,
+      });
+      state.settings.csvPreview = res;
+      renderCsvPreview(res);
+    } catch (err) {
+      state.settings.csvPreview = null;
+      if (preview) preview.classList.add("hidden");
+      const msg =
+        err && err.status === 403
+          ? "Ask an owner or manager to import leads."
+          : (err && err.message) || "Could not preview CSV file.";
+      showCsvImportError(msg);
+    } finally {
+      state.settings.csvBusy = false;
+      if (input) input.disabled = false;
+      if (clearBtn) clearBtn.disabled = false;
+    }
+  }
+
+  async function commitCsvImport() {
+    if (state.settings.csvBusy) return;
+    if (!canManageCsvImport()) {
+      showCsvImportError("Ask an owner or manager to import leads.");
+      return;
+    }
+    const file = state.settings.csvFile;
+    if (!file) {
+      showCsvImportError("Choose a CSV file first.");
+      return;
+    }
+
+    const fileInp = el("csv-import-file");
+    const errBox = el("csv-import-error");
+    const preview = el("csv-import-preview");
+    const resultCard = el("csv-import-result");
+    const resultSummary = el("csv-result-summary");
+    const commitBtn = el("btn-csv-import-commit");
+    const clearBtn = el("btn-csv-import-clear");
+
+    if (errBox) {
+      errBox.classList.add("hidden");
+      errBox.textContent = "";
+    }
+    if (resultCard) resultCard.classList.add("hidden");
+
+    state.settings.csvBusy = true;
+    if (fileInp) fileInp.disabled = true;
+    if (clearBtn) clearBtn.disabled = true;
+    if (commitBtn) {
+      commitBtn.disabled = true;
+      commitBtn.textContent = "Importing…";
+    }
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await apiJson("/api/import/csv", {
+        method: "POST",
+        body: formData,
+      });
+
+      const imported = Number(res.imported || 0);
+      const dealsCreated = Number(res.deals_created || 0);
+      const skipped = Number(res.skipped || 0);
+      const summaryText =
+        `Imported ${imported} ${imported === 1 ? "lead" : "leads"} ` +
+        `(${dealsCreated} ${dealsCreated === 1 ? "deal" : "deals"} created, ${skipped} skipped)`;
+
+      if (preview) preview.classList.add("hidden");
+      if (resultSummary) resultSummary.textContent = summaryText;
+      if (resultCard) resultCard.classList.remove("hidden");
+
+      state.settings.csvFile = null;
+      state.settings.csvPreview = null;
+      if (fileInp) fileInp.value = "";
+
+      markOnboardingDone();
+      showToast(summaryText);
+      loadDashboard();
+      loadCrmOverview();
+      runCoachCustomerSearch("");
+      loadDealsAndStats();
+    } catch (err) {
+      const msg =
+        err && err.status === 403
+          ? "Ask an owner or manager to import leads."
+          : (err && err.message) || "Could not import CSV leads.";
+      showCsvImportError(msg);
+      if (commitBtn && state.settings.csvPreview) {
+        const valid = Number(state.settings.csvPreview.valid || 0);
+        commitBtn.textContent = `Import ${valid} ${valid === 1 ? "lead" : "leads"}`;
+        commitBtn.disabled = valid <= 0;
+      }
+    } finally {
+      state.settings.csvBusy = false;
+      if (fileInp) fileInp.disabled = false;
+      if (clearBtn) clearBtn.disabled = false;
+    }
+  }
+
+  function triggerCsvExport(entity) {
+    const clean = String(entity || "").trim().toLowerCase();
+    if (!CSV_EXPORT_ENTITIES.includes(clean)) return;
+    const url = `/api/export/csv?entity=${encodeURIComponent(clean)}`;
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", "");
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
   // ===========================================================================
   // FIRST-RUN ONBOARDING WIZARD
   // ===========================================================================
@@ -6526,7 +6867,7 @@
 
     const openSettingsBtn = el("btn-open-settings");
     if (openSettingsBtn) {
-      openSettingsBtn.addEventListener("click", openSettingsSheet);
+      openSettingsBtn.addEventListener("click", () => openSettingsSheet());
     }
 
     const closeSettingsBtn = el("btn-settings-close");
@@ -6549,6 +6890,28 @@
       copyInviteBtn.addEventListener("click", copyInviteLink);
     }
 
+    // CSV import & export events
+    initCsvTemplateLink();
+    const csvFileInput = el("csv-import-file");
+    if (csvFileInput) {
+      csvFileInput.addEventListener("change", handleCsvFileSelect);
+    }
+    const csvCommitBtn = el("btn-csv-import-commit");
+    if (csvCommitBtn) {
+      csvCommitBtn.addEventListener("click", commitCsvImport);
+    }
+    const csvClearBtn = el("btn-csv-import-clear");
+    if (csvClearBtn) {
+      csvClearBtn.addEventListener("click", () => resetCsvImportUi(true));
+    }
+    const csvViewPipelineBtn = el("btn-csv-view-pipeline");
+    if (csvViewPipelineBtn) {
+      csvViewPipelineBtn.addEventListener("click", () => switchScreen("pipeline"));
+    }
+    document.querySelectorAll(".btn-csv-export").forEach((btn) => {
+      btn.addEventListener("click", () => triggerCsvExport(btn.dataset.entity));
+    });
+
     // Onboarding wizard events
     const obSkipTour = el("btn-onboarding-skip-tour");
     if (obSkipTour) obSkipTour.addEventListener("click", () => closeOnboardingWizard(true));
@@ -6558,6 +6921,13 @@
     if (obStep1Form) obStep1Form.addEventListener("submit", submitOnboardingStep1);
     const obStep2Form = el("onboarding-step2-form");
     if (obStep2Form) obStep2Form.addEventListener("submit", submitOnboardingStep2);
+    const obStep2ImportCsv = el("btn-ob-step2-import-csv");
+    if (obStep2ImportCsv) {
+      obStep2ImportCsv.addEventListener("click", () => {
+        closeOnboardingWizard(true);
+        openSettingsSheet({ focusSection: "settings-section-csv" });
+      });
+    }
     const obStep2Skip = el("btn-ob-step2-skip");
     if (obStep2Skip) obStep2Skip.addEventListener("click", () => setOnboardingStep(3));
     const obOpenCoach = el("btn-ob-open-coach");

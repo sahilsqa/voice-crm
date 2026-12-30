@@ -4249,6 +4249,166 @@ body.settings-open {
   font-size: 13px;
 }
 
+/* Import & export (CSV) section */
+.csv-import-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.csv-picker-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.csv-file-input {
+  padding: 8px 10px;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.csv-file-input::file-selector-button {
+  margin-right: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.csv-file-input::file-selector-button:hover {
+  background: var(--line);
+}
+
+.csv-template-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 4px 8px;
+  margin-left: -8px;
+}
+
+.csv-columns-hint {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.csv-preview-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.csv-preview-summary {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.csv-preview-sample {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.csv-sample-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  align-items: center;
+}
+
+.csv-sample-row:last-child {
+  border-bottom: none;
+}
+
+.csv-sample-head {
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.csv-sample-cell {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.csv-sample-muted {
+  color: var(--muted);
+}
+
+.csv-preview-errors {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.csv-preview-actions,
+.csv-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.csv-result-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(14, 159, 110, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.csv-result-summary {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.csv-export-wrap {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.csv-export-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 /* ============================================================================
    FIRST-RUN ONBOARDING WIZARD
    ============================================================================ */
@@ -4410,6 +4570,25 @@ body.settings-open {
 
   .invite-link-row .field-input {
     flex: 1;
+  }
+
+  .csv-picker-row {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .csv-picker-row .csv-file-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .csv-template-link {
+    align-self: center;
+    margin-left: 0;
+  }
+
+  .csv-export-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .onboarding-card {
