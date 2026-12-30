@@ -181,10 +181,14 @@ def match_customer_records(
     )
 
 
-def _build_extraction_prompt(transcript: str, today: datetime) -> str:
+def _build_extraction_prompt(
+    transcript: str,
+    today: datetime,
+    workspace_id: str | None = None,
+) -> str:
     today_iso = today.date().isoformat()
     weekday_name = today.strftime("%A")
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     product_name = prof["product_name"]
     category = prof["category"]
     currency = prof.get("currency") or "INR"
@@ -205,15 +209,20 @@ TRANSCRIPT:
 """
 
 
-def build_plan(transcript: str, rep: str = "Priya") -> dict[str, Any]:
+def build_plan(
+    transcript: str,
+    rep: str = "Priya",
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Create and persist a pending CRM write plan with enrichment and win prediction."""
     clean_transcript = (transcript or "").strip()
     if not clean_transcript:
         raise ValueError("Transcript cannot be empty.")
 
     today = datetime.now()
-    prompt = _build_extraction_prompt(clean_transcript, today)
-    raw_extracted = llm.call_structured(prompt, LLMPlanExtraction)
+    prompt = _build_extraction_prompt(clean_transcript, today, workspace_id=workspace_id)
+    with profile_mod.workspace_scope(workspace_id):
+        raw_extracted = llm.call_structured(prompt, LLMPlanExtraction)
     engine = llm.get_last_engine()
 
     parsed = LLMPlanExtraction.model_validate(raw_extracted)
@@ -224,7 +233,17 @@ def build_plan(transcript: str, rep: str = "Priya") -> dict[str, Any]:
         parsed.deal.stage = st_norm if st_norm in STAGES else None
 
     with get_conn() as conn:
-        all_customers = rows_to_dicts(conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall())
+        if workspace_id is not None:
+            all_customers = rows_to_dicts(
+                conn.execute(
+                    "SELECT * FROM customers WHERE workspace_id = ? ORDER BY id ASC",
+                    (workspace_id,),
+                ).fetchall()
+            )
+        else:
+            all_customers = rows_to_dicts(
+                conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+            )
         resolution = match_customer_records(parsed.customer, all_customers, transcript=clean_transcript)
 
         matched_cust_row: dict[str, Any] | None = None
@@ -235,12 +254,20 @@ def build_plan(transcript: str, rep: str = "Priya") -> dict[str, Any]:
                 (c for c in all_customers if int(c["id"]) == resolution.match.customer_id),
                 None,
             )
-            existing_deal = row_to_dict(
-                conn.execute(
-                    "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
-                    (resolution.match.customer_id,),
-                ).fetchone()
-            )
+            if workspace_id is not None:
+                existing_deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND workspace_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (resolution.match.customer_id, workspace_id),
+                    ).fetchone()
+                )
+            else:
+                existing_deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (resolution.match.customer_id,),
+                    ).fetchone()
+                )
         elif resolution.candidates:
             # Tentatively use top candidate context for preview scoring while keeping needs_customer_choice=True
             matched_cust_row = next(
@@ -276,11 +303,11 @@ def build_plan(transcript: str, rep: str = "Priya") -> dict[str, Any]:
 
     # Enrichment
     if resolution.match is not None and matched_cust_row is not None:
-        enrichment = enrich_mod.enrich(matched_cust_row)
+        enrichment = enrich_mod.enrich(matched_cust_row, workspace_id=workspace_id)
     elif resolution.needs_customer_choice and matched_cust_row is not None:
-        enrichment = enrich_mod.enrich(matched_cust_row)
+        enrichment = enrich_mod.enrich(matched_cust_row, workspace_id=workspace_id)
     else:
-        enrichment = enrich_mod.enrich(parsed.customer.model_dump())
+        enrichment = enrich_mod.enrich(parsed.customer.model_dump(), workspace_id=workspace_id)
 
     # Conversion prediction on proposed post-call deal state
     proposed_touches = (int(existing_deal["touches"]) + 1) if existing_deal else 1
@@ -298,6 +325,7 @@ def build_plan(transcript: str, rep: str = "Priya") -> dict[str, Any]:
     prediction = predict.score_features(
         feature_row,
         exclude_deal_id=int(existing_deal["id"]) if existing_deal else None,
+        workspace_id=workspace_id,
     )
 
     plan_id = f"plan_{uuid.uuid4().hex[:12]}"
@@ -330,10 +358,10 @@ def build_plan(transcript: str, rep: str = "Priya") -> dict[str, Any]:
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO plans (id, rep, transcript, payload, status, created_at, confirmed_at)
-            VALUES (?, ?, ?, ?, 'pending', ?, NULL)
+            INSERT INTO plans (id, rep, transcript, payload, status, created_at, confirmed_at, workspace_id)
+            VALUES (?, ?, ?, ?, 'pending', ?, NULL, ?)
             """,
-            (plan_id, rep or "Priya", clean_transcript, json.dumps(plan_dict), now_iso()),
+            (plan_id, rep or "Priya", clean_transcript, json.dumps(plan_dict), now_iso(), workspace_id),
         )
 
     return plan_dict

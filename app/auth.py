@@ -14,7 +14,8 @@ from typing import Any
 from fastapi import HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse
 
-from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
+from app import profile as profile_mod
+from app.db import DOMAIN_TABLES, get_conn, now_iso, row_to_dict, rows_to_dicts
 
 COOKIE_NAME = "gv_session"
 SESSION_TTL_DAYS = 30
@@ -392,7 +393,8 @@ class AuthMiddleware:
         state["membership"] = ctx["membership"]
         state["role"] = ctx["role"]
         state["session"] = ctx["session"]
-        await self.app(scope, receive, send)
+        with profile_mod.workspace_scope(ctx["workspace"]["id"]):
+            await self.app(scope, receive, send)
 
 
 def _request_client_meta(request: Request) -> tuple[str | None, str | None]:
@@ -452,6 +454,17 @@ def signup_owner(
             """,
             (mem_id, ws_id, user_id, created_iso),
         )
+
+        # First workspace adopts any legacy/seeded rows that have workspace_id IS NULL.
+        ws_count = int(
+            conn.execute("SELECT COUNT(*) AS c FROM workspaces").fetchone()["c"]
+        )
+        if ws_count == 1:
+            for table in DOMAIN_TABLES:
+                conn.execute(
+                    f"UPDATE {table} SET workspace_id = ? WHERE workspace_id IS NULL",
+                    (ws_id,),
+                )
 
     token, _ = create_session(
         user_id=user_id,

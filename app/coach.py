@@ -157,11 +157,14 @@ def _compute_conversation_state(
     *,
     continuing: bool,
     asked_slots: dict[str, int] | None = None,
+    workspace_id: str | None = None,
 ) -> str:
     """Compute conversation_state for frontend turn-taking."""
     if continuing:
         return "listening_for_rep"
-    missing_slot, _ = _pick_next_question(slots, customer, deal, asked_slots=asked_slots)
+    missing_slot, _ = _pick_next_question(
+        slots, customer, deal, asked_slots=asked_slots, workspace_id=workspace_id
+    )
     if missing_slot is None:
         return "brief_complete"
     return "ready_for_question"
@@ -404,41 +407,72 @@ def get_proof_points(
     industry: str | None,
     exclude_customer_id: int | None = None,
     limit: int = 3,
+    workspace_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Find 1-3 peer customers using the active product (preferring same industry, won/advanced stages)."""
     norm_ind = _normalize_db_industry(industry) or ""
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     product_name = prof["product_name"]
     currency = prof.get("currency") or "INR"
 
     with get_conn() as conn:
-        rows = rows_to_dicts(
-            conn.execute(
-                """
-                SELECT
-                    d.id AS deal_id,
-                    d.title AS deal_title,
-                    d.stage AS stage,
-                    d.amount AS amount,
-                    d.touches AS touches,
-                    d.won AS won,
-                    c.id AS customer_id,
-                    c.name AS name,
-                    c.company AS company,
-                    c.industry AS industry,
-                    c.city AS city,
-                    c.employees AS employees,
-                    c.revenue_inr AS revenue_inr,
-                    c.domain AS domain,
-                    c.email AS email,
-                    c.title AS title,
-                    c.seniority AS seniority
-                FROM deals d
-                JOIN customers c ON c.id = d.customer_id
-                WHERE d.stage != 'lost'
-                """
-            ).fetchall()
-        )
+        if workspace_id is not None:
+            rows = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT
+                        d.id AS deal_id,
+                        d.title AS deal_title,
+                        d.stage AS stage,
+                        d.amount AS amount,
+                        d.touches AS touches,
+                        d.won AS won,
+                        c.id AS customer_id,
+                        c.name AS name,
+                        c.company AS company,
+                        c.industry AS industry,
+                        c.city AS city,
+                        c.employees AS employees,
+                        c.revenue_inr AS revenue_inr,
+                        c.domain AS domain,
+                        c.email AS email,
+                        c.title AS title,
+                        c.seniority AS seniority
+                    FROM deals d
+                    JOIN customers c ON c.id = d.customer_id AND c.workspace_id = d.workspace_id
+                    WHERE d.stage != 'lost' AND d.workspace_id = ?
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            )
+        else:
+            rows = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT
+                        d.id AS deal_id,
+                        d.title AS deal_title,
+                        d.stage AS stage,
+                        d.amount AS amount,
+                        d.touches AS touches,
+                        d.won AS won,
+                        c.id AS customer_id,
+                        c.name AS name,
+                        c.company AS company,
+                        c.industry AS industry,
+                        c.city AS city,
+                        c.employees AS employees,
+                        c.revenue_inr AS revenue_inr,
+                        c.domain AS domain,
+                        c.email AS email,
+                        c.title AS title,
+                        c.seniority AS seniority
+                    FROM deals d
+                    JOIN customers c ON c.id = d.customer_id
+                    WHERE d.stage != 'lost'
+                    """
+                ).fetchall()
+            )
 
     candidates = [
         r for r in rows if exclude_customer_id is None or int(r["customer_id"]) != int(exclude_customer_id)
@@ -484,7 +518,8 @@ def get_proof_points(
                 "title": item.get("title"),
                 "seniority": item.get("seniority"),
                 "email": item.get("email"),
-            }
+            },
+            workspace_id=workspace_id,
         )
         signals = (enr or {}).get("signals") or []
 
@@ -561,10 +596,11 @@ def _pick_next_question(
     customer: dict[str, Any] | None,
     deal: dict[str, Any] | None,
     asked_slots: dict[str, int] | None = None,
+    workspace_id: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Return (missing_slot_key, question_text) in strict priority order, skipping >=2-ask slots."""
     asked = asked_slots or {}
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     product_name = prof["product_name"]
     currency = prof.get("currency") or "INR"
     dq = prof.get("discovery_questions") or {}
@@ -677,6 +713,7 @@ def _score_conversion(
     customer: dict[str, Any] | None,
     deal: dict[str, Any] | None,
     prev_probability: float | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     base_deal = dict(deal or {"source": "field_visit", "reply_latency_hours": 10.0, "touches": 1})
     comp_val = slots.get("competitor")
@@ -715,6 +752,7 @@ def _score_conversion(
     scored = predict.score_features(
         feat_row,
         exclude_deal_id=int(deal["id"]) if deal and deal.get("id") else None,
+        workspace_id=workspace_id,
     )
     prob = float(scored["probability"])
     movement = round(prob - float(prev_probability), 2) if prev_probability is not None else 0.0
@@ -743,6 +781,7 @@ def _build_coach_prompt(
     next_slot: str | None = None,
     asked_questions: list[str] | None = None,
     last_asked_slot: str | None = None,
+    workspace_id: str | None = None,
 ) -> str:
     cust_name = (customer or {}).get("name") or "Unknown"
     company = (customer or {}).get("company") or "Unknown"
@@ -765,7 +804,7 @@ def _build_coach_prompt(
     asked_q_list = list(asked_questions or [])
     all_slots_filled = suggested_next_question is None
 
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     product_name = prof["product_name"]
     category = prof["category"]
     one_liner = prof.get("one_liner") or ""
@@ -819,7 +858,12 @@ Rules:
 """
 
 
-def _load_customer_context(conn: Any, customer_id: int | None, deal_id: int | None = None) -> tuple[
+def _load_customer_context(
+    conn: Any,
+    customer_id: int | None,
+    deal_id: int | None = None,
+    workspace_id: str | None = None,
+) -> tuple[
     dict[str, Any] | None,
     dict[str, Any] | None,
     list[dict[str, Any]],
@@ -828,35 +872,78 @@ def _load_customer_context(conn: Any, customer_id: int | None, deal_id: int | No
     if customer_id is None:
         return None, None, [], None
 
-    cust = row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (int(customer_id),)).fetchone())
+    if workspace_id is not None:
+        cust = row_to_dict(
+            conn.execute(
+                "SELECT * FROM customers WHERE id = ? AND workspace_id = ?",
+                (int(customer_id), workspace_id),
+            ).fetchone()
+        )
+    else:
+        cust = row_to_dict(
+            conn.execute("SELECT * FROM customers WHERE id = ?", (int(customer_id),)).fetchone()
+        )
     if not cust:
         raise LookupError(f"Customer {customer_id} not found")
 
+    eff_ws = workspace_id if workspace_id is not None else cust.get("workspace_id")
     deal: dict[str, Any] | None = None
     if deal_id is not None:
-        deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (int(deal_id),)).fetchone())
+        if eff_ws is not None:
+            deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE id = ? AND workspace_id = ?",
+                    (int(deal_id), eff_ws),
+                ).fetchone()
+            )
+        else:
+            deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (int(deal_id),)).fetchone())
     if deal is None:
-        deal = row_to_dict(
-            conn.execute(
-                "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
-                (int(customer_id),),
-            ).fetchone()
-        )
+        if eff_ws is not None:
+            deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE customer_id = ? AND workspace_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                    (int(customer_id), eff_ws),
+                ).fetchone()
+            )
+        else:
+            deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                    (int(customer_id),),
+                ).fetchone()
+            )
     if deal is None:
-        deal = row_to_dict(
-            conn.execute(
-                "SELECT * FROM deals WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
-                (int(customer_id),),
-            ).fetchone()
-        )
+        if eff_ws is not None:
+            deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE customer_id = ? AND workspace_id = ? ORDER BY id DESC LIMIT 1",
+                    (int(customer_id), eff_ws),
+                ).fetchone()
+            )
+        else:
+            deal = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM deals WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
+                    (int(customer_id),),
+                ).fetchone()
+            )
 
-    notes = rows_to_dicts(
-        conn.execute(
-            "SELECT id, rep, body, created_at FROM notes WHERE customer_id = ? ORDER BY id DESC LIMIT 3",
-            (int(customer_id),),
-        ).fetchall()
-    )
-    enrichment = enrich_mod.enrich(cust)
+    if eff_ws is not None:
+        notes = rows_to_dicts(
+            conn.execute(
+                "SELECT id, rep, body, created_at FROM notes WHERE customer_id = ? AND workspace_id = ? ORDER BY id DESC LIMIT 3",
+                (int(customer_id), eff_ws),
+            ).fetchall()
+        )
+    else:
+        notes = rows_to_dicts(
+            conn.execute(
+                "SELECT id, rep, body, created_at FROM notes WHERE customer_id = ? ORDER BY id DESC LIMIT 3",
+                (int(customer_id),),
+            ).fetchall()
+        )
+    enrichment = enrich_mod.enrich(cust, workspace_id=eff_ws)
     return cust, deal, notes, enrichment
 
 
@@ -878,12 +965,18 @@ def _build_session_payload(
     conversation_state: str | None = None,
     asked_slots: dict[str, int] | None = None,
     last_asked_slot: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     normalized_slots = dict(slots)
     for k in SLOT_KEYS:
         normalized_slots.setdefault(k, None)
     conv_state = conversation_state or _compute_conversation_state(
-        normalized_slots, customer, deal, continuing=ack_only, asked_slots=asked_slots
+        normalized_slots,
+        customer,
+        deal,
+        continuing=ack_only,
+        asked_slots=asked_slots,
+        workspace_id=workspace_id,
     )
     return {
         "session_id": session_id,
@@ -915,8 +1008,22 @@ def _build_session_payload(
     }
 
 
-def _try_match_customer_from_message(conn: Any, message: str) -> dict[str, Any] | None:
-    all_customers = rows_to_dicts(conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall())
+def _try_match_customer_from_message(
+    conn: Any,
+    message: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any] | None:
+    if workspace_id is not None:
+        all_customers = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM customers WHERE workspace_id = ? ORDER BY id ASC",
+                (workspace_id,),
+            ).fetchall()
+        )
+    else:
+        all_customers = rows_to_dicts(
+            conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+        )
     res = planner.match_customer_records(ExtractedCustomer(), all_customers, transcript=message)
     if res.match is not None:
         return next((c for c in all_customers if int(c["id"]) == res.match.customer_id), None)
@@ -1376,13 +1483,27 @@ def _company_similarity_keys(name: str | None) -> tuple[str, set[str], str]:
     return "".join(core), set(core), "".join(stemmed)
 
 
-def _fuzzy_match_customer_by_company(conn: Any, company: str) -> dict[str, Any] | None:
+def _fuzzy_match_customer_by_company(
+    conn: Any,
+    company: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any] | None:
     """Fuzzy-match an existing CRM customer by normalised company tokens ('metalab solutions' ≈ 'meta labs solutions')."""
     q_core_str, q_core_set, q_full_str = _company_similarity_keys(company)
     if not q_core_str and not q_full_str:
         return None
 
-    all_customers = rows_to_dicts(conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall())
+    if workspace_id is not None:
+        all_customers = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM customers WHERE workspace_id = ? ORDER BY id ASC",
+                (workspace_id,),
+            ).fetchall()
+        )
+    else:
+        all_customers = rows_to_dicts(
+            conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+        )
     best_score = 0.0
     best_cust: dict[str, Any] | None = None
 
@@ -1420,6 +1541,7 @@ def _insert_prospect_account(
     rep: str,
     note_snippet: str,
     slots: dict[str, Any] | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     slot_map = slots or {}
     role_title = str(slot_map.get("role") or "").strip() or "Decision Maker"
@@ -1441,13 +1563,13 @@ def _insert_prospect_account(
         INSERT INTO customers (
             name, company, domain, email, phone, city,
             industry, employees, revenue_inr, seniority, title,
-            owner_rep, source, created_at
-        ) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, 'owner', ?, ?, 'voice_agent', ?)
+            owner_rep, source, created_at, workspace_id
+        ) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, 'owner', ?, ?, 'voice_agent', ?, ?)
         """,
-        (name, company, db_ind, emp_val, role_title, rep or "Priya", ts),
+        (name, company, db_ind, emp_val, role_title, rep or "Priya", ts, workspace_id),
     )
     cid = int(cur_c.lastrowid)
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     deal_title = profile_mod.format_deal_title(company, prof)
     deal_currency = prof.get("currency") or "INR"
     cur_d = conn.execute(
@@ -1456,13 +1578,25 @@ def _insert_prospect_account(
             customer_id, title, stage, amount, currency,
             competitor, source, touches, reply_latency_hours,
             decision_maker, won, closed_at, created_at,
-            next_step, last_note
-        ) VALUES (?, ?, ?, ?, ?, ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
+            next_step, last_note, workspace_id
+        ) VALUES (?, ?, ?, ?, ?, ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?, ?)
         """,
-        (cid, deal_title, stage_val, amt_val, deal_currency, comp_val, dm_val, ts, next_val, note_snippet[:240]),
+        (
+            cid,
+            deal_title,
+            stage_val,
+            amt_val,
+            deal_currency,
+            comp_val,
+            dm_val,
+            ts,
+            next_val,
+            note_snippet[:240],
+            workspace_id,
+        ),
     )
     did = int(cur_d.lastrowid)
-    predict.score(did, persist=True, conn=conn)
+    predict.score(did, persist=True, conn=conn, workspace_id=workspace_id)
     return row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone())  # type: ignore[return-value]
 
 
@@ -1491,6 +1625,7 @@ def _try_create_prospect_from_message(
     rep: str,
     slots: dict[str, Any] | None = None,
     prior_rep_messages: list[str] | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any] | None:
     """When a rep talks about a brand-new person/company in a blank session, create the CRM account automatically."""
     msg = clean_transcript(message or "")
@@ -1540,6 +1675,7 @@ def _try_create_prospect_from_message(
         rep=rep,
         note_snippet=msg,
         slots=slots,
+        workspace_id=workspace_id,
     )
 
 
@@ -1635,21 +1771,33 @@ def _post_check_coach_reply(
     return crisp_reply(text, max_chars=220)
 
 
-def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[str, Any]:
+def start_session(
+    customer_id: int | None = None,
+    rep: str = "Priya",
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Start a new sales coach session (for an existing customer or blank)."""
     rep_clean = (rep or "Priya").strip() or "Priya"
     with get_conn() as conn:
-        cust, deal, recent_notes, enrichment = _load_customer_context(conn, customer_id)
+        cust, deal, recent_notes, enrichment = _load_customer_context(
+            conn, customer_id, workspace_id=workspace_id
+        )
 
+    eff_ws = workspace_id if workspace_id is not None else (cust.get("workspace_id") if cust else None)
     slots = _init_slots(cust, deal)
-    conversion = _score_conversion(slots, cust, deal, prev_probability=None)
+    conversion = _score_conversion(
+        slots, cust, deal, prev_probability=None, workspace_id=eff_ws
+    )
     best_windows = best_time(deal, cust)
     proof = get_proof_points(
         slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
+        workspace_id=eff_ws,
     )
     asked_slots: dict[str, int] = {}
-    next_slot, suggested_q = _pick_next_question(slots, cust, deal, asked_slots=asked_slots)
+    next_slot, suggested_q = _pick_next_question(
+        slots, cust, deal, asked_slots=asked_slots, workspace_id=eff_ws
+    )
 
     prompt = _build_coach_prompt(
         customer=cust,
@@ -1667,8 +1815,10 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         next_slot=next_slot,
         asked_questions=[],
         last_asked_slot=None,
+        workspace_id=eff_ws,
     )
-    raw = llm.call_structured(prompt, CoachTurn)
+    with profile_mod.workspace_scope(eff_ws):
+        raw = llm.call_structured(prompt, CoachTurn)
     engine = llm.get_last_engine()
     turn = CoachTurn.model_validate(raw)
 
@@ -1681,7 +1831,9 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
     if emitted_slot:
         asked_slots[emitted_slot] = 1
     last_asked_slot = emitted_slot
-    conv_state = _compute_conversation_state(slots, cust, deal, continuing=False, asked_slots=asked_slots)
+    conv_state = _compute_conversation_state(
+        slots, cust, deal, continuing=False, asked_slots=asked_slots, workspace_id=eff_ws
+    )
 
     session_id = f"cs_{uuid.uuid4().hex[:10]}"
     ts = now_iso()
@@ -1700,8 +1852,8 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
             """
             INSERT INTO coach_sessions (
                 id, customer_id, deal_id, rep, slots, last_probability, scheduled,
-                asked_slots, last_asked_slot, synced_state, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?)
+                asked_slots, last_asked_slot, synced_state, created_at, updated_at, workspace_id
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)
             """,
             (
                 session_id,
@@ -1714,14 +1866,15 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
                 last_asked_slot,
                 ts,
                 ts,
+                eff_ws,
             ),
         )
         conn.execute(
             """
-            INSERT INTO coach_messages (session_id, role, content, payload, created_at)
-            VALUES (?, 'coach', ?, ?, ?)
+            INSERT INTO coach_messages (session_id, role, content, payload, created_at, workspace_id)
+            VALUES (?, 'coach', ?, ?, ?, ?)
             """,
-            (session_id, reply_text, json.dumps(turn_meta), ts),
+            (session_id, reply_text, json.dumps(turn_meta), ts, eff_ws),
         )
 
     messages = [{"role": "coach", "content": reply_text, "created_at": ts}]
@@ -1743,6 +1896,7 @@ def start_session(customer_id: int | None = None, rep: str = "Priya") -> dict[st
         conversation_state=conv_state,
         asked_slots=asked_slots,
         last_asked_slot=last_asked_slot,
+        workspace_id=eff_ws,
     )
 
 
@@ -1795,7 +1949,11 @@ def _is_coach_echo(
     return False
 
 
-def reply(session_id: str, message: str) -> dict[str, Any]:
+def reply(
+    session_id: str,
+    message: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Process a rep message in an existing coach session and return updated state."""
     raw_msg = (message or "").strip()
     if not raw_msg:
@@ -1803,17 +1961,28 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
 
     clean_msg = clean_transcript(raw_msg)
     if not clean_msg:
-        existing_payload = get_session(session_id)
+        existing_payload = get_session(session_id, workspace_id=workspace_id)
         existing_payload["ack_only"] = True
         existing_payload["conversation_state"] = "listening_for_rep"
         return existing_payload
 
     echo_detected = False
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else sess.get("workspace_id")
         customer_id = sess.get("customer_id")
         deal_id = sess.get("deal_id")
         slots = json.loads(sess.get("slots") or "{}")
@@ -1854,7 +2023,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             echo_detected = True
 
     if echo_detected:
-        existing_payload = get_session(session_id)
+        existing_payload = get_session(session_id, workspace_id=eff_ws)
         existing_payload["ack_only"] = True
         existing_payload["conversation_state"] = "listening_for_rep"
         return existing_payload
@@ -1869,6 +2038,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             clean_msg,
             slots,
             last_asked_slot=last_asked_slot,
+            workspace_id=eff_ws,
         )
         provisional_slots = _normalize_slot_updates(slots, det_updates)
 
@@ -1879,11 +2049,13 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
 
         # If blank session, match an existing customer or resolve/create a newly mentioned company/prospect
         if customer_id is None:
-            matched_cust = _try_match_customer_from_message(conn, clean_msg)
+            matched_cust = _try_match_customer_from_message(conn, clean_msg, workspace_id=eff_ws)
             if matched_cust is None:
                 extracted_comp = _extract_company_from_message(clean_msg)
                 if extracted_comp:
-                    matched_cust = _fuzzy_match_customer_by_company(conn, extracted_comp)
+                    matched_cust = _fuzzy_match_customer_by_company(
+                        conn, extracted_comp, workspace_id=eff_ws
+                    )
                     if matched_cust is None:
                         person_name: str | None = None
                         for candidate_msg in [clean_msg, *prior_rep_msgs]:
@@ -1897,6 +2069,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
                             rep=sess.get("rep") or "Priya",
                             note_snippet=clean_msg,
                             slots=provisional_slots,
+                            workspace_id=eff_ws,
                         )
                         created_new_prospect = True
             if matched_cust is None:
@@ -1906,6 +2079,7 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
                     sess.get("rep") or "Priya",
                     slots=provisional_slots,
                     prior_rep_messages=prior_rep_msgs,
+                    workspace_id=eff_ws,
                 )
                 if matched_cust is not None:
                     created_new_prospect = True
@@ -1923,12 +2097,15 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
                 prior_rep_msgs,
                 provisional_slots,
                 len([m for m in existing_msgs if m.get("role") == "rep"]) + 1,
+                workspace_id=eff_ws,
             )
             if _cust_fb is not None:
                 customer_id = int(_cust_fb["id"])
                 created_new_prospect = True
 
-        cust, deal, recent_notes, enrichment = _load_customer_context(conn, customer_id, deal_id)
+        cust, deal, recent_notes, enrichment = _load_customer_context(
+            conn, customer_id, deal_id, workspace_id=eff_ws
+        )
         if deal is not None and deal_id is None:
             deal_id = int(deal["id"])
         if cust is not None and sess.get("customer_id") is None:
@@ -1942,11 +2119,14 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
                     if provisional_slots.get(k) is None and v is not None:
                         provisional_slots[k] = v
 
-    provisional_conv = _score_conversion(provisional_slots, cust, deal, prev_probability=prev_prob)
+    provisional_conv = _score_conversion(
+        provisional_slots, cust, deal, prev_probability=prev_prob, workspace_id=eff_ws
+    )
     best_windows = best_time(deal, cust)
     proof = get_proof_points(
         provisional_slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
+        workspace_id=eff_ws,
     )
     earlier_questions = _collect_asked_questions(existing_msgs)
     seen_norm_qs = {_normalize_question(q) for q in earlier_questions if _normalize_question(q)}
@@ -1982,11 +2162,16 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         engine = prev_meta.get("engine") or "local"
         ack_only = True
         conv_state = _compute_conversation_state(
-            final_slots, cust, deal, continuing=True, asked_slots=asked_slots
+            final_slots,
+            cust,
+            deal,
+            continuing=True,
+            asked_slots=asked_slots,
+            workspace_id=eff_ws,
         )
     else:
         provisional_next_slot, suggested_q = _pick_next_question(
-            provisional_slots, cust, deal, asked_slots=asked_slots
+            provisional_slots, cust, deal, asked_slots=asked_slots, workspace_id=eff_ws
         )
 
         prompt = _build_coach_prompt(
@@ -2005,8 +2190,10 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             next_slot=provisional_next_slot,
             asked_questions=earlier_questions,
             last_asked_slot=last_asked_slot,
+            workspace_id=eff_ws,
         )
-        raw = llm.call_structured(prompt, CoachTurn)
+        with profile_mod.workspace_scope(eff_ws):
+            raw = llm.call_structured(prompt, CoachTurn)
         engine = llm.get_last_engine()
         turn = CoachTurn.model_validate(raw)
 
@@ -2018,15 +2205,27 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             cur_cname = str(cust.get("name") or "")
             if cur_cname == "" or cur_cname == "New prospect" or cur_cname.endswith(" Contact"):
                 with get_conn() as conn:
-                    conn.execute("UPDATE customers SET name = ? WHERE id = ?", (dm_capture, int(cust["id"])))
+                    if eff_ws is not None:
+                        conn.execute(
+                            "UPDATE customers SET name = ? WHERE id = ? AND workspace_id = ?",
+                            (dm_capture, int(cust["id"]), eff_ws),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE customers SET name = ? WHERE id = ?",
+                            (dm_capture, int(cust["id"])),
+                        )
                 cust["name"] = dm_capture
-        final_conv = _score_conversion(final_slots, cust, deal, prev_probability=prev_prob)
+        final_conv = _score_conversion(
+            final_slots, cust, deal, prev_probability=prev_prob, workspace_id=eff_ws
+        )
         final_proof = get_proof_points(
             final_slots.get("industry") or (cust.get("industry") if cust else None),
             exclude_customer_id=int(cust["id"]) if cust else None,
+            workspace_id=eff_ws,
         )
         final_next_slot, final_suggested_q = _pick_next_question(
-            final_slots, cust, deal, asked_slots=asked_slots
+            final_slots, cust, deal, asked_slots=asked_slots, workspace_id=eff_ws
         )
 
         # Deduplicate next_question against all earlier coach questions in this session
@@ -2063,7 +2262,12 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
             asked_slots[emitted_slot] = int(asked_slots.get(emitted_slot, 0) or 0) + 1
         new_last_asked_slot = emitted_slot
         conv_state = _compute_conversation_state(
-            final_slots, cust, deal, continuing=False, asked_slots=asked_slots
+            final_slots,
+            cust,
+            deal,
+            continuing=False,
+            asked_slots=asked_slots,
+            workspace_id=eff_ws,
         )
 
     ts = now_iso()
@@ -2080,36 +2284,57 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO coach_messages (session_id, role, content, payload, created_at)
-            VALUES (?, 'rep', ?, NULL, ?)
+            INSERT INTO coach_messages (session_id, role, content, payload, created_at, workspace_id)
+            VALUES (?, 'rep', ?, NULL, ?, ?)
             """,
-            (session_id, clean_msg, ts),
+            (session_id, clean_msg, ts, eff_ws),
         )
         conn.execute(
             """
-            INSERT INTO coach_messages (session_id, role, content, payload, created_at)
-            VALUES (?, 'coach', ?, ?, ?)
+            INSERT INTO coach_messages (session_id, role, content, payload, created_at, workspace_id)
+            VALUES (?, 'coach', ?, ?, ?, ?)
             """,
-            (session_id, reply_text, json.dumps(turn_meta), ts),
+            (session_id, reply_text, json.dumps(turn_meta), ts, eff_ws),
         )
-        conn.execute(
-            """
-            UPDATE coach_sessions
-            SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
-                asked_slots = ?, last_asked_slot = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                int(cust["id"]) if cust else None,
-                int(deal["id"]) if deal else None,
-                json.dumps(final_slots),
-                final_conv["probability"],
-                json.dumps(asked_slots),
-                new_last_asked_slot,
-                ts,
-                session_id,
-            ),
-        )
+        if eff_ws is not None:
+            conn.execute(
+                """
+                UPDATE coach_sessions
+                SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
+                    asked_slots = ?, last_asked_slot = ?, updated_at = ?
+                WHERE id = ? AND workspace_id = ?
+                """,
+                (
+                    int(cust["id"]) if cust else None,
+                    int(deal["id"]) if deal else None,
+                    json.dumps(final_slots),
+                    final_conv["probability"],
+                    json.dumps(asked_slots),
+                    new_last_asked_slot,
+                    ts,
+                    session_id,
+                    eff_ws,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE coach_sessions
+                SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
+                    asked_slots = ?, last_asked_slot = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    int(cust["id"]) if cust else None,
+                    int(deal["id"]) if deal else None,
+                    json.dumps(final_slots),
+                    final_conv["probability"],
+                    json.dumps(asked_slots),
+                    new_last_asked_slot,
+                    ts,
+                    session_id,
+                ),
+            )
 
     all_msgs = existing_msgs + [
         {"role": "rep", "content": clean_msg, "created_at": ts},
@@ -2118,16 +2343,16 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
 
     # If the rep explicitly asks to sync/log this conversation to CRM, write it immediately
     if cust is not None and _SYNC_INTENT_RE.search(clean_msg):
-        sync_res = sync_to_crm(session_id)
+        sync_res = sync_to_crm(session_id, workspace_id=eff_ws)
         written_summary = "; ".join(sync_res.get("written") or ["Saved to CRM"])
-        crm_label = profile_mod.get_profile()["crm_label"]
+        crm_label = profile_mod.get_profile(eff_ws)["crm_label"]
         confirm_reply = f"Done — synced to {crm_label}: {written_summary}."
         with get_conn() as conn:
             conn.execute(
                 "UPDATE coach_messages SET content = ? WHERE id = (SELECT MAX(id) FROM coach_messages WHERE session_id = ? AND role = 'coach')",
                 (confirm_reply, session_id),
             )
-        refreshed = get_session(session_id)
+        refreshed = get_session(session_id, workspace_id=eff_ws)
         refreshed["synced"] = {
             "ok": True,
             "written": sync_res.get("written") or [],
@@ -2155,12 +2380,13 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
         conversation_state=conv_state,
         asked_slots=asked_slots,
         last_asked_slot=new_last_asked_slot,
+        workspace_id=eff_ws,
     )
 
     # Auto-sync when customer is linked and either brief_complete or captured slots differ from synced_state
     prev_synced_slots = (synced_state or {}).get("slots")
     if cust is not None and (conv_state == "brief_complete" or final_slots != prev_synced_slots):
-        sync_res = sync_to_crm(session_id)
+        sync_res = sync_to_crm(session_id, workspace_id=eff_ws)
         synced_sess = sync_res.get("session") or {}
         if synced_sess.get("customer"):
             payload["customer"] = synced_sess["customer"]
@@ -2220,6 +2446,7 @@ def _prospect_fallback_if_needed(
     prior_rep_msgs: list[str],
     slots: dict[str, Any],
     n_rep_msgs: int,
+    workspace_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Ensure every call has a CRM account: create a prospect when the rep never named a company."""
     if cust is not None:
@@ -2242,13 +2469,18 @@ def _prospect_fallback_if_needed(
         rep=session_rep,
         note_snippet=clean_msg,
         slots=slots,
+        workspace_id=workspace_id,
     )
     if dm_name and fallback_name == dm_name:
         created["name"] = dm_name
     return created, True
 
 
-def _stream_preamble(session_id: str, message: str) -> tuple[str | None, dict[str, Any]]:
+def _stream_preamble(
+    session_id: str,
+    message: str,
+    workspace_id: str | None = None,
+) -> tuple[str | None, dict[str, Any]]:
     """Shared guards for reply_stream(): cleanup, echo guard, session existence.
 
     Returns (clean_msg_or_None_when_no_stored_turn_should_happen, meta).
@@ -2260,7 +2492,17 @@ def _stream_preamble(session_id: str, message: str) -> tuple[str | None, dict[st
     if not clean_msg:
         return None, {"reason": "filler_only"}
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
         prev_coach: str | None = None
@@ -2291,13 +2533,25 @@ def _finalize_stream_turn(
     clean_msg: str,
     turn: CoachTurn,
     engine: str,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Apply a validated LLM turn exactly like reply() does and return the updated session payload."""
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else sess.get("workspace_id")
         customer_id = sess.get("customer_id")
         deal_id = sess.get("deal_id")
         slots = json.loads(sess.get("slots") or "{}")
@@ -2336,10 +2590,14 @@ def _finalize_stream_turn(
     ]
 
     with get_conn() as conn:
-        det_updates = llm._extract_coach_slot_updates(clean_msg, slots, last_asked_slot=last_asked_slot)
+        det_updates = llm._extract_coach_slot_updates(
+            clean_msg, slots, last_asked_slot=last_asked_slot, workspace_id=eff_ws
+        )
         provisional_slots = _normalize_slot_updates(slots, det_updates)
 
-        cust, deal, recent_notes, enrichment = _load_customer_context(conn, customer_id, deal_id)
+        cust, deal, recent_notes, enrichment = _load_customer_context(
+            conn, customer_id, deal_id, workspace_id=eff_ws
+        )
         if deal is not None and deal_id is None:
             deal_id = int(deal["id"])
         if customer_id is None:
@@ -2352,10 +2610,11 @@ def _finalize_stream_turn(
                 prior_rep_msgs,
                 provisional_slots,
                 len([m for m in existing_msgs if m.get("role") == "rep"]) + 1,
+                workspace_id=eff_ws,
             )
             if _cust_fb is not None:
                 cust, deal, recent_notes, enrichment = _load_customer_context(
-                    conn, int(_cust_fb["id"]), deal_id
+                    conn, int(_cust_fb["id"]), deal_id, workspace_id=eff_ws
                 )
                 if deal is not None:
                     deal_id = int(deal["id"])
@@ -2372,16 +2631,25 @@ def _finalize_stream_turn(
         dm_name = str(final_slots["decision_maker_name"])
         if str(cust.get("name") or "").endswith("Contact") or str(cust.get("name")) in ("New prospect", ""):
             with get_conn() as conn:
-                conn.execute("UPDATE customers SET name = ? WHERE id = ?", (dm_name, int(cust["id"])))
+                if eff_ws is not None:
+                    conn.execute(
+                        "UPDATE customers SET name = ? WHERE id = ? AND workspace_id = ?",
+                        (dm_name, int(cust["id"]), eff_ws),
+                    )
+                else:
+                    conn.execute("UPDATE customers SET name = ? WHERE id = ?", (dm_name, int(cust["id"])))
             cust["name"] = dm_name
 
-    final_conv = _score_conversion(final_slots, cust, deal, prev_probability=prev_prob)
+    final_conv = _score_conversion(
+        final_slots, cust, deal, prev_probability=prev_prob, workspace_id=eff_ws
+    )
     final_proof = get_proof_points(
         final_slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
+        workspace_id=eff_ws,
     )
     final_next_slot, final_suggested_q = _pick_next_question(
-        final_slots, cust, deal, asked_slots=asked_slots
+        final_slots, cust, deal, asked_slots=asked_slots, workspace_id=eff_ws
     )
 
     llm_next_q = (turn.next_question or "").strip() or None
@@ -2409,7 +2677,14 @@ def _finalize_stream_turn(
     if emitted_slot:
         asked_slots[emitted_slot] = int(asked_slots.get(emitted_slot, 0) or 0) + 1
     new_last_asked_slot = emitted_slot
-    conv_state = _compute_conversation_state(final_slots, cust, deal, continuing=False, asked_slots=asked_slots)
+    conv_state = _compute_conversation_state(
+        final_slots,
+        cust,
+        deal,
+        continuing=False,
+        asked_slots=asked_slots,
+        workspace_id=eff_ws,
+    )
 
     ts = now_iso()
     turn_meta = {
@@ -2423,31 +2698,52 @@ def _finalize_stream_turn(
     }
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO coach_messages (session_id, role, content, payload, created_at) VALUES (?, 'rep', ?, NULL, ?)",
-            (session_id, clean_msg, ts),
+            "INSERT INTO coach_messages (session_id, role, content, payload, created_at, workspace_id) VALUES (?, 'rep', ?, NULL, ?, ?)",
+            (session_id, clean_msg, ts, eff_ws),
         )
         conn.execute(
-            "INSERT INTO coach_messages (session_id, role, content, payload, created_at) VALUES (?, 'coach', ?, ?, ?)",
-            (session_id, reply_text, json.dumps(turn_meta), ts),
+            "INSERT INTO coach_messages (session_id, role, content, payload, created_at, workspace_id) VALUES (?, 'coach', ?, ?, ?, ?)",
+            (session_id, reply_text, json.dumps(turn_meta), ts, eff_ws),
         )
-        conn.execute(
-            """
-            UPDATE coach_sessions
-            SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
-                asked_slots = ?, last_asked_slot = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                int(cust["id"]) if cust else None,
-                int(deal["id"]) if deal else None,
-                json.dumps(final_slots),
-                final_conv["probability"],
-                json.dumps(asked_slots),
-                new_last_asked_slot,
-                ts,
-                session_id,
-            ),
-        )
+        if eff_ws is not None:
+            conn.execute(
+                """
+                UPDATE coach_sessions
+                SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
+                    asked_slots = ?, last_asked_slot = ?, updated_at = ?
+                WHERE id = ? AND workspace_id = ?
+                """,
+                (
+                    int(cust["id"]) if cust else None,
+                    int(deal["id"]) if deal else None,
+                    json.dumps(final_slots),
+                    final_conv["probability"],
+                    json.dumps(asked_slots),
+                    new_last_asked_slot,
+                    ts,
+                    session_id,
+                    eff_ws,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE coach_sessions
+                SET customer_id = ?, deal_id = ?, slots = ?, last_probability = ?,
+                    asked_slots = ?, last_asked_slot = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    int(cust["id"]) if cust else None,
+                    int(deal["id"]) if deal else None,
+                    json.dumps(final_slots),
+                    final_conv["probability"],
+                    json.dumps(asked_slots),
+                    new_last_asked_slot,
+                    ts,
+                    session_id,
+                ),
+            )
 
     all_msgs = existing_msgs + [
         {"role": "rep", "content": clean_msg, "created_at": ts},
@@ -2471,10 +2767,11 @@ def _finalize_stream_turn(
         conversation_state=conv_state,
         asked_slots=asked_slots,
         last_asked_slot=new_last_asked_slot,
+        workspace_id=eff_ws,
     )
     prev_synced_slots = (synced_state or {}).get("slots")
     if cust is not None and (conv_state == "brief_complete" or final_slots != prev_synced_slots):
-        sync_res = sync_to_crm(session_id)
+        sync_res = sync_to_crm(session_id, workspace_id=eff_ws)
         synced_sess = sync_res.get("session") or {}
         if synced_sess.get("customer"):
             payload["customer"] = synced_sess["customer"]
@@ -2490,12 +2787,27 @@ def _finalize_stream_turn(
     return payload
 
 
-def _build_coach_turn_prompt(session_id: str, clean_msg: str) -> str:
+def _build_coach_turn_prompt(
+    session_id: str,
+    clean_msg: str,
+    workspace_id: str | None = None,
+) -> str:
     """Rebuild the exact prompt reply() would send for this message (state is unchanged since the last turn)."""
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
+        eff_ws = workspace_id if workspace_id is not None else sess.get("workspace_id")
         slots = json.loads(sess.get("slots") or "{}")
         prev_prob = sess.get("last_probability")
         asked_slots: dict[str, int] = json.loads(sess.get("asked_slots") or "{}")
@@ -2516,19 +2828,21 @@ def _build_coach_turn_prompt(session_id: str, clean_msg: str) -> str:
                     pass
         if not last_asked_slot and prev_meta.get("next_slot"):
             last_asked_slot = str(prev_meta["next_slot"])
-        det_updates = llm._extract_coach_slot_updates(clean_msg, slots, last_asked_slot=last_asked_slot)
+        det_updates = llm._extract_coach_slot_updates(
+            clean_msg, slots, last_asked_slot=last_asked_slot, workspace_id=eff_ws
+        )
         provisional_slots = _normalize_slot_updates(slots, det_updates)
         cust, deal, recent_notes, enrichment = _load_customer_context(
-            conn, sess.get("customer_id"), sess.get("deal_id")
+            conn, sess.get("customer_id"), sess.get("deal_id"), workspace_id=eff_ws
         )
         if cust is None:
             # Match/create the account now so the prompt carries the customer card and to avoid
             # a second classification pass in _finalize_stream_turn.
-            matched = _try_match_customer_from_message(conn, clean_msg)
+            matched = _try_match_customer_from_message(conn, clean_msg, workspace_id=eff_ws)
             if matched is None:
                 comp = _extract_company_from_message(clean_msg)
                 if comp:
-                    matched = _fuzzy_match_customer_by_company(conn, comp)
+                    matched = _fuzzy_match_customer_by_company(conn, comp, workspace_id=eff_ws)
                     if matched is None:
                         person_name = _extract_person_name_from_message(clean_msg)
                         matched = _insert_prospect_account(
@@ -2538,6 +2852,7 @@ def _build_coach_turn_prompt(session_id: str, clean_msg: str) -> str:
                             rep=sess.get("rep") or "Priya",
                             note_snippet=clean_msg,
                             slots=provisional_slots,
+                            workspace_id=eff_ws,
                         )
             if matched is None:
                 matched = _try_create_prospect_from_message(
@@ -2550,24 +2865,46 @@ def _build_coach_turn_prompt(session_id: str, clean_msg: str) -> str:
                         for m in reversed(existing_msgs)
                         if m.get("role") == "rep" and m.get("content")
                     ],
+                    workspace_id=eff_ws,
                 )
             if matched is not None:
-                conn.execute("UPDATE coach_sessions SET customer_id = ? WHERE id = ?", (int(matched["id"]), session_id))
+                if eff_ws is not None:
+                    conn.execute(
+                        "UPDATE coach_sessions SET customer_id = ? WHERE id = ? AND workspace_id = ?",
+                        (int(matched["id"]), session_id, eff_ws),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE coach_sessions SET customer_id = ? WHERE id = ?",
+                        (int(matched["id"]), session_id),
+                    )
                 cust, deal, recent_notes, enrichment = _load_customer_context(
-                    conn, int(matched["id"]), deal.get("id") if deal else None
+                    conn, int(matched["id"]), deal.get("id") if deal else None, workspace_id=eff_ws
                 )
                 if deal is not None and not sess.get("deal_id"):
-                    conn.execute("UPDATE coach_sessions SET deal_id = ? WHERE id = ?", (int(deal["id"]), session_id))
+                    if eff_ws is not None:
+                        conn.execute(
+                            "UPDATE coach_sessions SET deal_id = ? WHERE id = ? AND workspace_id = ?",
+                            (int(deal["id"]), session_id, eff_ws),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE coach_sessions SET deal_id = ? WHERE id = ?",
+                            (int(deal["id"]), session_id),
+                        )
 
-    provisional_conv = _score_conversion(provisional_slots, cust, deal, prev_probability=prev_prob)
+    provisional_conv = _score_conversion(
+        provisional_slots, cust, deal, prev_probability=prev_prob, workspace_id=eff_ws
+    )
     best_windows = best_time(deal, cust)
     proof = get_proof_points(
         provisional_slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
+        workspace_id=eff_ws,
     )
     earlier_questions = _collect_asked_questions(existing_msgs)
     provisional_next_slot, suggested_q = _pick_next_question(
-        provisional_slots, cust, deal, asked_slots=asked_slots
+        provisional_slots, cust, deal, asked_slots=asked_slots, workspace_id=eff_ws
     )
     return _build_coach_prompt(
         customer=cust,
@@ -2585,25 +2922,30 @@ def _build_coach_turn_prompt(session_id: str, clean_msg: str) -> str:
         next_slot=provisional_next_slot,
         asked_questions=earlier_questions,
         last_asked_slot=last_asked_slot,
+        workspace_id=eff_ws,
     )
 
 
-def reply_stream(session_id: str, message: str) -> Iterator[dict[str, Any]]:
+def reply_stream(
+    session_id: str,
+    message: str,
+    workspace_id: str | None = None,
+) -> Iterator[dict[str, Any]]:
     """Stream a coach turn: yields {"type": "sentence", "text": ...} then {"type": "session", "session": payload}.
 
     Same state, persistence and auto-sync as reply(); only the LLM call is streamed so the client can
     start speaking the first sentence early. Falls back to reply() for ack-only turns and without an LLM key.
     """
-    clean_msg, meta = _stream_preamble(session_id, message)
+    clean_msg, meta = _stream_preamble(session_id, message, workspace_id=workspace_id)
     if clean_msg is None:
-        session_payload = get_session(session_id)
+        session_payload = get_session(session_id, workspace_id=workspace_id)
         session_payload["ack_only"] = True
         session_payload["conversation_state"] = "listening_for_rep"
         yield {"type": "session", "session": session_payload}
         return
 
     if _is_continuing(clean_msg) or not get_fallback_api_key():
-        payload = reply(session_id, message)
+        payload = reply(session_id, message, workspace_id=workspace_id)
         if not payload.get("ack_only"):
             msgs = payload.get("messages") or []
             last_coach = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "coach"), "")
@@ -2614,7 +2956,7 @@ def reply_stream(session_id: str, message: str) -> Iterator[dict[str, Any]]:
 
     streamer = getattr(llm, "stream_coach_turn", None)
     if not callable(streamer):
-        payload = reply(session_id, message)
+        payload = reply(session_id, message, workspace_id=workspace_id)
         msgs = payload.get("messages") or []
         last_coach = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "coach"), "")
         for sent in _split_reply_for_stream(last_coach):
@@ -2622,12 +2964,19 @@ def reply_stream(session_id: str, message: str) -> Iterator[dict[str, Any]]:
         yield {"type": "session", "session": payload}
         return
 
-    prompt = _build_coach_turn_prompt(session_id, clean_msg)
+    prompt = _build_coach_turn_prompt(session_id, clean_msg, workspace_id=workspace_id)
     emitted: list[str] = []
     turn_raw: dict[str, Any] | None = None
     engine_name = llm._fallback_engine_name()
     try:
-        for ev in streamer(prompt):
+        with profile_mod.workspace_scope(workspace_id):
+            stream_it = iter(streamer(prompt))
+        while True:
+            with profile_mod.workspace_scope(workspace_id):
+                try:
+                    ev = next(stream_it)
+                except StopIteration:
+                    break
             etype = ev.get("type")
             if etype == "sentence":
                 txt = str(ev.get("text") or "").strip()
@@ -2639,7 +2988,7 @@ def reply_stream(session_id: str, message: str) -> Iterator[dict[str, Any]]:
                 engine_name = ev.get("engine") or engine_name
     except Exception as exc:  # stream failed before completing -> non-streaming fallback
         logger.warning("stream_coach_turn failed (%s); falling back to /reply path", exc.__class__.__name__)
-        payload = reply(session_id, message)
+        payload = reply(session_id, message, workspace_id=workspace_id)
         if not payload.get("ack_only"):
             msgs = payload.get("messages") or []
             last_coach = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "coach"), "")
@@ -2652,28 +3001,46 @@ def reply_stream(session_id: str, message: str) -> Iterator[dict[str, Any]]:
         return
 
     if turn_raw is None:
-        payload = reply(session_id, message)
+        payload = reply(session_id, message, workspace_id=workspace_id)
         yield {"type": "session", "session": payload}
         return
 
     try:
         turn = CoachTurn.model_validate(turn_raw)
-        payload = _finalize_stream_turn(session_id, clean_msg, turn, engine_name)
+        payload = _finalize_stream_turn(
+            session_id, clean_msg, turn, engine_name, workspace_id=workspace_id
+        )
     except Exception as exc:
         logger.warning("stream finalize failed (%s); falling back to reply()", exc.__class__.__name__)
-        payload = reply(session_id, message)
+        payload = reply(session_id, message, workspace_id=workspace_id)
 
     yield {"type": "session", "session": payload}
 
 
-def get_session(session_id: str) -> dict[str, Any]:
+def get_session(
+    session_id: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Load persisted coach session state by ID."""
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
 
-        cust, deal, _, _ = _load_customer_context(conn, sess.get("customer_id"), sess.get("deal_id"))
+        eff_ws = workspace_id if workspace_id is not None else sess.get("workspace_id")
+        cust, deal, _, _ = _load_customer_context(
+            conn, sess.get("customer_id"), sess.get("deal_id"), workspace_id=eff_ws
+        )
         msgs = rows_to_dicts(
             conn.execute(
                 "SELECT role, content, payload, created_at FROM coach_messages WHERE session_id = ? ORDER BY id ASC",
@@ -2695,13 +3062,18 @@ def get_session(session_id: str) -> dict[str, Any]:
             except Exception:
                 pass
 
-    conversion = last_meta.get("conversion") or _score_conversion(slots, cust, deal, prev_probability=None)
+    conversion = last_meta.get("conversion") or _score_conversion(
+        slots, cust, deal, prev_probability=None, workspace_id=eff_ws
+    )
     best_windows = best_time(deal, cust)
     proof = get_proof_points(
         slots.get("industry") or (cust.get("industry") if cust else None),
         exclude_customer_id=int(cust["id"]) if cust else None,
+        workspace_id=eff_ws,
     )
-    _, det_q = _pick_next_question(slots, cust, deal, asked_slots=asked_slots)
+    _, det_q = _pick_next_question(
+        slots, cust, deal, asked_slots=asked_slots, workspace_id=eff_ws
+    )
     next_q = last_meta.get("next_question") if "next_question" in last_meta else det_q
     notes_obj = last_meta.get("notes") or {
         "talking_points": [],
@@ -2711,7 +3083,7 @@ def get_session(session_id: str) -> dict[str, Any]:
     engine = last_meta.get("engine") or "fallback"
     ack_only = bool(last_meta.get("ack_only", False))
     conv_state = last_meta.get("conversation_state") or _compute_conversation_state(
-        slots, cust, deal, continuing=ack_only, asked_slots=asked_slots
+        slots, cust, deal, continuing=ack_only, asked_slots=asked_slots, workspace_id=eff_ws
     )
 
     return _build_session_payload(
@@ -2732,32 +3104,58 @@ def get_session(session_id: str) -> dict[str, Any]:
         conversation_state=conv_state,
         asked_slots=asked_slots,
         last_asked_slot=last_asked_slot,
+        workspace_id=eff_ws,
     )
 
 
-def list_sessions(limit: int = 20) -> list[dict[str, Any]]:
+def list_sessions(
+    limit: int = 20,
+    workspace_id: str | None = None,
+) -> list[dict[str, Any]]:
     """Return recent coach sessions with customer name/company and last message snippet."""
     cap = max(1, min(int(limit), 50))
     with get_conn() as conn:
-        rows = rows_to_dicts(
-            conn.execute(
-                """
-                SELECT
-                    s.id,
-                    s.customer_id,
-                    s.deal_id,
-                    s.rep,
-                    s.updated_at,
-                    c.name AS customer_name,
-                    c.company AS company
-                FROM coach_sessions s
-                LEFT JOIN customers c ON c.id = s.customer_id
-                ORDER BY s.updated_at DESC
-                LIMIT ?
-                """,
-                (cap,),
-            ).fetchall()
-        )
+        if workspace_id is not None:
+            rows = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT
+                        s.id,
+                        s.customer_id,
+                        s.deal_id,
+                        s.rep,
+                        s.updated_at,
+                        c.name AS customer_name,
+                        c.company AS company
+                    FROM coach_sessions s
+                    LEFT JOIN customers c ON c.id = s.customer_id AND c.workspace_id = s.workspace_id
+                    WHERE s.workspace_id = ?
+                    ORDER BY s.updated_at DESC
+                    LIMIT ?
+                    """,
+                    (workspace_id, cap),
+                ).fetchall()
+            )
+        else:
+            rows = rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT
+                        s.id,
+                        s.customer_id,
+                        s.deal_id,
+                        s.rep,
+                        s.updated_at,
+                        c.name AS customer_name,
+                        c.company AS company
+                    FROM coach_sessions s
+                    LEFT JOIN customers c ON c.id = s.customer_id
+                    ORDER BY s.updated_at DESC
+                    LIMIT ?
+                    """,
+                    (cap,),
+                ).fetchall()
+            )
         out: list[dict[str, Any]] = []
         for r in rows:
             last_msg = conn.execute(
@@ -2785,6 +3183,7 @@ def schedule(
     start_iso: str,
     title: str | None = None,
     attendees: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Create a meeting event (and follow-up activity) linked to the coach session's deal/customer."""
     start_clean = (start_iso or "").strip()
@@ -2796,13 +3195,32 @@ def schedule(
     ts = now_iso()
 
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else sess.get("workspace_id")
         cust_name = "Customer"
         if sess.get("customer_id"):
-            c_row = conn.execute("SELECT name FROM customers WHERE id = ?", (sess["customer_id"],)).fetchone()
+            if eff_ws is not None:
+                c_row = conn.execute(
+                    "SELECT name FROM customers WHERE id = ? AND workspace_id = ?",
+                    (sess["customer_id"], eff_ws),
+                ).fetchone()
+            else:
+                c_row = conn.execute(
+                    "SELECT name FROM customers WHERE id = ?", (sess["customer_id"],)
+                ).fetchone()
             if c_row and c_row["name"]:
                 cust_name = c_row["name"]
 
@@ -2812,19 +3230,19 @@ def schedule(
 
         cur = conn.execute(
             """
-            INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO events (deal_id, title, start_at, end_at, attendees, created_at, workspace_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (deal_id, title_clean, start_clean, end_iso, att_clean, ts),
+            (deal_id, title_clean, start_clean, end_iso, att_clean, ts, eff_ws),
         )
         event_id = int(cur.lastrowid)
 
         conn.execute(
             """
-            INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
-            VALUES (?, ?, ?, ?, 'open', ?)
+            INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at, workspace_id)
+            VALUES (?, ?, ?, ?, 'open', ?, ?)
             """,
-            (deal_id, customer_id, title_clean, start_clean[:10], ts),
+            (deal_id, customer_id, title_clean, start_clean[:10], ts, eff_ws),
         )
 
         scheduled_obj = {
@@ -2834,10 +3252,16 @@ def schedule(
             "title": title_clean,
             "attendees": att_clean,
         }
-        conn.execute(
-            "UPDATE coach_sessions SET scheduled = ?, updated_at = ? WHERE id = ?",
-            (json.dumps(scheduled_obj), ts, session_id),
-        )
+        if eff_ws is not None:
+            conn.execute(
+                "UPDATE coach_sessions SET scheduled = ?, updated_at = ? WHERE id = ? AND workspace_id = ?",
+                (json.dumps(scheduled_obj), ts, session_id, eff_ws),
+            )
+        else:
+            conn.execute(
+                "UPDATE coach_sessions SET scheduled = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(scheduled_obj), ts, session_id),
+            )
 
     event_payload = {
         "id": event_id,
@@ -2849,13 +3273,16 @@ def schedule(
         "attendees": att_clean,
         "created_at": ts,
     }
-    session_payload = get_session(session_id)
+    session_payload = get_session(session_id, workspace_id=eff_ws)
     return {"event": event_payload, "session": session_payload}
 
 
-def save_note(session_id: str) -> dict[str, Any]:
+def save_note(
+    session_id: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Save the session's private sales notes as a real CRM note without creating a plan."""
-    session_payload = get_session(session_id)
+    session_payload = get_session(session_id, workspace_id=workspace_id)
     private_notes = ((session_payload.get("notes") or {}).get("private_notes") or "").strip()
     if not private_notes:
         cust = session_payload.get("customer") or {}
@@ -2864,14 +3291,25 @@ def save_note(session_id: str) -> dict[str, Any]:
 
     ts = now_iso()
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else sess.get("workspace_id")
         cur = conn.execute(
             """
-            INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at, workspace_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sess.get("customer_id"),
@@ -2880,12 +3318,19 @@ def save_note(session_id: str) -> dict[str, Any]:
                 private_notes,
                 "[Sales Coach private note]",
                 ts,
+                eff_ws,
             ),
         )
         note_id = int(cur.lastrowid)
-        conn.execute("UPDATE coach_sessions SET updated_at = ? WHERE id = ?", (ts, session_id))
+        if eff_ws is not None:
+            conn.execute(
+                "UPDATE coach_sessions SET updated_at = ? WHERE id = ? AND workspace_id = ?",
+                (ts, session_id, eff_ws),
+            )
+        else:
+            conn.execute("UPDATE coach_sessions SET updated_at = ? WHERE id = ?", (ts, session_id))
 
-    refreshed = get_session(session_id)
+    refreshed = get_session(session_id, workspace_id=eff_ws)
     return {"note_id": note_id, "session": refreshed}
 
 
@@ -2896,9 +3341,12 @@ _SYNC_INTENT_RE = re.compile(
 )
 
 
-def sync_to_crm(session_id: str) -> dict[str, Any]:
+def sync_to_crm(
+    session_id: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     """Commit everything learned in a conversational AI session into customers, deals, notes, activities, and predictions."""
-    session_payload = get_session(session_id)
+    session_payload = get_session(session_id, workspace_id=workspace_id)
     slots = session_payload.get("slots") or {}
     notes_obj = session_payload.get("notes") or {}
     msgs = session_payload.get("messages") or []
@@ -2915,10 +3363,21 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
     written: list[str] = []
 
     with get_conn() as conn:
-        sess = row_to_dict(conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone())
+        if workspace_id is not None:
+            sess = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM coach_sessions WHERE id = ? AND workspace_id = ?",
+                    (session_id, workspace_id),
+                ).fetchone()
+            )
+        else:
+            sess = row_to_dict(
+                conn.execute("SELECT * FROM coach_sessions WHERE id = ?", (session_id,)).fetchone()
+            )
         if not sess:
             raise LookupError(f"Coach session {session_id} not found")
 
+        eff_ws = workspace_id if workspace_id is not None else sess.get("workspace_id")
         customer_id = sess.get("customer_id")
         deal_id = sess.get("deal_id")
         rep_name = sess.get("rep") or "Priya"
@@ -2929,7 +3388,17 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
         if customer_id is None:
             raise ValueError("Mention a client or company first so I know which CRM account to update.")
 
-        cust = row_to_dict(conn.execute("SELECT * FROM customers WHERE id = ?", (int(customer_id),)).fetchone())
+        if eff_ws is not None:
+            cust = row_to_dict(
+                conn.execute(
+                    "SELECT * FROM customers WHERE id = ? AND workspace_id = ?",
+                    (int(customer_id), eff_ws),
+                ).fetchone()
+            )
+        else:
+            cust = row_to_dict(
+                conn.execute("SELECT * FROM customers WHERE id = ?", (int(customer_id),)).fetchone()
+            )
         if not cust:
             raise LookupError(f"Customer {customer_id} not found")
 
@@ -2973,14 +3442,24 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
             or new_cust_industry != cust_industry
             or new_cust_employees != cust_employees
         ):
-            conn.execute(
-                """
-                UPDATE customers
-                SET title = ?, industry = ?, employees = ?
-                WHERE id = ?
-                """,
-                (new_cust_title, new_cust_industry, new_cust_employees, int(customer_id)),
-            )
+            if eff_ws is not None:
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET title = ?, industry = ?, employees = ?
+                    WHERE id = ? AND workspace_id = ?
+                    """,
+                    (new_cust_title, new_cust_industry, new_cust_employees, int(customer_id), eff_ws),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET title = ?, industry = ?, employees = ?
+                    WHERE id = ?
+                    """,
+                    (new_cust_title, new_cust_industry, new_cust_employees, int(customer_id)),
+                )
             cust["title"] = new_cust_title
             cust["industry"] = new_cust_industry
             cust["employees"] = new_cust_employees
@@ -2988,14 +3467,30 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
 
         deal = None
         if deal_id is not None:
-            deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (int(deal_id),)).fetchone())
+            if eff_ws is not None:
+                deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE id = ? AND workspace_id = ?",
+                        (int(deal_id), eff_ws),
+                    ).fetchone()
+                )
+            else:
+                deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (int(deal_id),)).fetchone())
         if deal is None:
-            deal = row_to_dict(
-                conn.execute(
-                    "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
-                    (int(customer_id),),
-                ).fetchone()
-            )
+            if eff_ws is not None:
+                deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND workspace_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (int(customer_id), eff_ws),
+                    ).fetchone()
+                )
+            else:
+                deal = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM deals WHERE customer_id = ? AND won IS NULL ORDER BY id DESC LIMIT 1",
+                        (int(customer_id),),
+                    ).fetchone()
+                )
 
         # 2. Build full structured CRM note summary from all captured details + private notes
         summary_parts: list[str] = []
@@ -3100,26 +3595,49 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
             won_val = 1 if new_stage == "won" else (0 if new_stage == "lost" else deal.get("won"))
             closed_at = ts if won_val is not None and not deal.get("closed_at") else deal.get("closed_at")
 
-            conn.execute(
-                """
-                UPDATE deals
-                SET stage = ?, amount = ?, competitor = ?, decision_maker = ?,
-                    next_step = ?, touches = ?, last_note = ?, won = ?, closed_at = ?
-                WHERE id = ?
-                """,
-                (
-                    new_stage,
-                    new_amount,
-                    new_comp,
-                    new_dm,
-                    new_next,
-                    new_touches,
-                    note_body,
-                    won_val,
-                    closed_at,
-                    deal_id,
-                ),
-            )
+            if eff_ws is not None:
+                conn.execute(
+                    """
+                    UPDATE deals
+                    SET stage = ?, amount = ?, competitor = ?, decision_maker = ?,
+                        next_step = ?, touches = ?, last_note = ?, won = ?, closed_at = ?
+                    WHERE id = ? AND workspace_id = ?
+                    """,
+                    (
+                        new_stage,
+                        new_amount,
+                        new_comp,
+                        new_dm,
+                        new_next,
+                        new_touches,
+                        note_body,
+                        won_val,
+                        closed_at,
+                        deal_id,
+                        eff_ws,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE deals
+                    SET stage = ?, amount = ?, competitor = ?, decision_maker = ?,
+                        next_step = ?, touches = ?, last_note = ?, won = ?, closed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        new_stage,
+                        new_amount,
+                        new_comp,
+                        new_dm,
+                        new_next,
+                        new_touches,
+                        note_body,
+                        won_val,
+                        closed_at,
+                        deal_id,
+                    ),
+                )
             written.append(f"Updated deal ({new_stage}, INR {new_amount:,})")
         else:
             new_stage = slots.get("stage") if slots.get("stage") in STAGES else "qualified"
@@ -3130,7 +3648,7 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                 if (slots.get("competitor") and str(slots.get("competitor")).lower() != "none")
                 else None
             )
-            prof = profile_mod.get_profile()
+            prof = profile_mod.get_profile(eff_ws)
             deal_title = profile_mod.format_deal_title(
                 cust.get("company") or cust.get("name") or "Account",
                 prof,
@@ -3142,8 +3660,8 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                     customer_id, title, stage, amount, currency,
                     competitor, source, touches, reply_latency_hours,
                     decision_maker, won, closed_at, created_at,
-                    next_step, last_note
-                ) VALUES (?, ?, ?, ?, ?, ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
+                    next_step, last_note, workspace_id
+                ) VALUES (?, ?, ?, ?, ?, ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?, ?)
                 """,
                 (
                     int(customer_id),
@@ -3156,39 +3674,62 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                     ts,
                     next_step_clean or None,
                     note_body,
+                    eff_ws,
                 ),
             )
             deal_id = int(cur_d.lastrowid)
-            conn.execute("UPDATE coach_sessions SET deal_id = ? WHERE id = ?", (deal_id, session_id))
+            if eff_ws is not None:
+                conn.execute(
+                    "UPDATE coach_sessions SET deal_id = ? WHERE id = ? AND workspace_id = ?",
+                    (deal_id, session_id, eff_ws),
+                )
+            else:
+                conn.execute("UPDATE coach_sessions SET deal_id = ? WHERE id = ?", (deal_id, session_id))
             written.append(f"Created deal ({new_stage}, INR {new_amount:,})")
 
         # 4. Idempotent note upsert: update stored note_id when re-syncing instead of inserting duplicates
         prev_note_id = prev_synced.get("note_id")
         existing_note = None
         if prev_note_id is not None:
-            existing_note = conn.execute(
-                "SELECT id FROM notes WHERE id = ?",
-                (int(prev_note_id),),
-            ).fetchone()
+            if eff_ws is not None:
+                existing_note = conn.execute(
+                    "SELECT id FROM notes WHERE id = ? AND workspace_id = ?",
+                    (int(prev_note_id), eff_ws),
+                ).fetchone()
+            else:
+                existing_note = conn.execute(
+                    "SELECT id FROM notes WHERE id = ?",
+                    (int(prev_note_id),),
+                ).fetchone()
 
         if existing_note is not None:
             note_id = int(existing_note["id"])
-            conn.execute(
-                """
-                UPDATE notes
-                SET customer_id = ?, deal_id = ?, rep = ?, body = ?, transcript = ?
-                WHERE id = ?
-                """,
-                (int(customer_id), deal_id, rep_name, note_body, transcript_text, note_id),
-            )
+            if eff_ws is not None:
+                conn.execute(
+                    """
+                    UPDATE notes
+                    SET customer_id = ?, deal_id = ?, rep = ?, body = ?, transcript = ?
+                    WHERE id = ? AND workspace_id = ?
+                    """,
+                    (int(customer_id), deal_id, rep_name, note_body, transcript_text, note_id, eff_ws),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE notes
+                    SET customer_id = ?, deal_id = ?, rep = ?, body = ?, transcript = ?
+                    WHERE id = ?
+                    """,
+                    (int(customer_id), deal_id, rep_name, note_body, transcript_text, note_id),
+                )
             written.append("Updated conversation note")
         else:
             cur_n = conn.execute(
                 """
-                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO notes (customer_id, deal_id, rep, body, transcript, created_at, workspace_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (int(customer_id), deal_id, rep_name, note_body, transcript_text, ts),
+                (int(customer_id), deal_id, rep_name, note_body, transcript_text, ts, eff_ws),
             )
             note_id = int(cur_n.lastrowid)
             written.append("Saved conversation note")
@@ -3197,37 +3738,54 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
         activity_id: int | None = None
         next_step = next_step_clean
         if next_step:
-            existing_act = conn.execute(
-                "SELECT id FROM activities WHERE deal_id = ? AND title = ? AND status = 'open' LIMIT 1",
-                (deal_id, next_step),
-            ).fetchone()
+            if eff_ws is not None:
+                existing_act = conn.execute(
+                    "SELECT id FROM activities WHERE deal_id = ? AND title = ? AND status = 'open' AND workspace_id = ? LIMIT 1",
+                    (deal_id, next_step, eff_ws),
+                ).fetchone()
+            else:
+                existing_act = conn.execute(
+                    "SELECT id FROM activities WHERE deal_id = ? AND title = ? AND status = 'open' LIMIT 1",
+                    (deal_id, next_step),
+                ).fetchone()
             if existing_act:
                 activity_id = int(existing_act["id"])
             else:
                 prev_act_id = prev_synced.get("activity_id")
-                prev_open_act = (
-                    conn.execute(
-                        "SELECT id FROM activities WHERE id = ? AND status = 'open'",
-                        (int(prev_act_id),),
-                    ).fetchone()
-                    if prev_act_id is not None
-                    else None
-                )
+                if prev_act_id is not None:
+                    if eff_ws is not None:
+                        prev_open_act = conn.execute(
+                            "SELECT id FROM activities WHERE id = ? AND status = 'open' AND workspace_id = ?",
+                            (int(prev_act_id), eff_ws),
+                        ).fetchone()
+                    else:
+                        prev_open_act = conn.execute(
+                            "SELECT id FROM activities WHERE id = ? AND status = 'open'",
+                            (int(prev_act_id),),
+                        ).fetchone()
+                else:
+                    prev_open_act = None
                 if prev_open_act:
                     activity_id = int(prev_open_act["id"])
-                    conn.execute(
-                        "UPDATE activities SET deal_id = ?, customer_id = ?, title = ? WHERE id = ?",
-                        (deal_id, int(customer_id), next_step, activity_id),
-                    )
+                    if eff_ws is not None:
+                        conn.execute(
+                            "UPDATE activities SET deal_id = ?, customer_id = ?, title = ? WHERE id = ? AND workspace_id = ?",
+                            (deal_id, int(customer_id), next_step, activity_id, eff_ws),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE activities SET deal_id = ?, customer_id = ?, title = ? WHERE id = ?",
+                            (deal_id, int(customer_id), next_step, activity_id),
+                        )
                     written.append(f"Task updated: {next_step}")
                 else:
                     due_date = (crm._now_ist_naive() + crm.timedelta(days=1)).strftime("%Y-%m-%d")
                     cur_a = conn.execute(
                         """
-                        INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at)
-                        VALUES (?, ?, ?, ?, 'open', ?)
+                        INSERT INTO activities (deal_id, customer_id, title, due_date, status, created_at, workspace_id)
+                        VALUES (?, ?, ?, ?, 'open', ?, ?)
                         """,
-                        (deal_id, int(customer_id), next_step, due_date, ts),
+                        (deal_id, int(customer_id), next_step, due_date, ts, eff_ws),
                     )
                     activity_id = int(cur_a.lastrowid)
                     written.append(f"Task added: {next_step}")
@@ -3235,19 +3793,25 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
             activity_id = int(prev_synced["activity_id"])
 
         slots_changed = prev_synced.get("slots") != slots or not already_synced_deal
-        pred = predict.score(deal_id, persist=slots_changed, conn=conn)
+        pred = predict.score(deal_id, persist=slots_changed, conn=conn, workspace_id=eff_ws)
         new_synced_state = {
             "note_id": note_id,
             "activity_id": activity_id,
             "deal_id": deal_id,
             "slots": dict(slots),
         }
-        conn.execute(
-            "UPDATE coach_sessions SET last_probability = ?, synced_state = ?, updated_at = ? WHERE id = ?",
-            (pred["probability"], json.dumps(new_synced_state), ts, session_id),
-        )
+        if eff_ws is not None:
+            conn.execute(
+                "UPDATE coach_sessions SET last_probability = ?, synced_state = ?, updated_at = ? WHERE id = ? AND workspace_id = ?",
+                (pred["probability"], json.dumps(new_synced_state), ts, session_id, eff_ws),
+            )
+        else:
+            conn.execute(
+                "UPDATE coach_sessions SET last_probability = ?, synced_state = ?, updated_at = ? WHERE id = ?",
+                (pred["probability"], json.dumps(new_synced_state), ts, session_id),
+            )
 
-    refreshed = get_session(session_id)
+    refreshed = get_session(session_id, workspace_id=eff_ws)
     return {
         "ok": True,
         "customer_id": int(customer_id),

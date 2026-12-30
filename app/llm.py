@@ -87,9 +87,10 @@ def _build_openai_chat_payload(
     *,
     max_tokens: int = 400,
     stream: bool = False,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     json_schema = _schema_to_json(schema)
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     product_name = prof["product_name"]
     category = prof["category"]
     system_msg = (
@@ -117,10 +118,13 @@ def _call_openai_compatible(
     schema: type[BaseModel] | dict[str, Any],
     api_key: str,
     max_tokens: int = 400,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     base_url = get_fallback_base_url()
     endpoint = f"{base_url}/chat/completions"
-    payload = _build_openai_chat_payload(prompt, schema, max_tokens=max_tokens, stream=False)
+    payload = _build_openai_chat_payload(
+        prompt, schema, max_tokens=max_tokens, stream=False, workspace_id=workspace_id
+    )
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -139,13 +143,16 @@ def stream_structured(
     schema: type[BaseModel] | dict[str, Any],
     api_key: str,
     max_tokens: int = 220,
+    workspace_id: str | None = None,
 ) -> Iterator[str]:
     """Stream content deltas from an OpenAI-compatible `/chat/completions` SSE response."""
     if not api_key:
         raise ValueError("Missing API key for streaming LLM request.")
     base_url = get_fallback_base_url()
     endpoint = f"{base_url}/chat/completions"
-    payload = _build_openai_chat_payload(prompt, schema, max_tokens=max_tokens, stream=True)
+    payload = _build_openai_chat_payload(
+        prompt, schema, max_tokens=max_tokens, stream=True, workspace_id=workspace_id
+    )
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -272,7 +279,10 @@ def _extract_transcript_from_prompt(prompt: str) -> str:
     return prompt.strip()
 
 
-def _local_extract_plan(prompt: str) -> dict[str, Any]:
+def _local_extract_plan(
+    prompt: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     ref_date = _extract_reference_date(prompt)
     transcript = _extract_transcript_from_prompt(prompt)
     low = transcript.lower()
@@ -345,7 +355,7 @@ def _local_extract_plan(prompt: str) -> dict[str, Any]:
 
     # 4. Competitor
     competitor: str | None = None
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     for cp in _build_plan_competitor_patterns(prof):
         cm = re.search(cp, transcript, re.IGNORECASE)
         if cm:
@@ -485,7 +495,10 @@ def _local_extract_plan(prompt: str) -> dict[str, Any]:
     }
 
 
-def _local_extract_prep(prompt: str) -> dict[str, Any]:
+def _local_extract_prep(
+    prompt: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     def _grab(label: str, default: str = "") -> str:
         m = re.search(rf"{label}:\s*(.+)", prompt)
         return m.group(1).strip() if m else default
@@ -496,7 +509,7 @@ def _local_extract_prep(prompt: str) -> dict[str, Any]:
     amount_raw = _grab("AMOUNT", "15000")
     competitor = _grab("COMPETITOR", "none")
 
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     product_name = prof["product_name"]
     currency = prof.get("currency") or "INR"
     value_props = prof.get("value_props") or []
@@ -907,7 +920,10 @@ def _cap_dm_token(token: str) -> str:
     return token[:1].upper() + token[1:].lower()
 
 
-def normalize_decision_maker_name(raw_name: str | None) -> str | None:
+def normalize_decision_maker_name(
+    raw_name: str | None,
+    workspace_id: str | None = None,
+) -> str | None:
     """Normalise a candidate decision-maker person name: strip honorifics, capitalise, reject pronouns."""
     if not raw_name:
         return None
@@ -962,7 +978,7 @@ def normalize_decision_maker_name(raw_name: str | None) -> str | None:
     if not name_tokens:
         return None
 
-    self_brand = profile_mod.self_brand_words()
+    self_brand = profile_mod.self_brand_words(profile_mod.get_profile(workspace_id))
     non_name_tokens = _DM_NON_NAME_TOKENS | self_brand
 
     first_low = name_tokens[0].lower()
@@ -1115,6 +1131,7 @@ def _extract_coach_slot_updates(
     rep_message: str,
     current_slots: dict[str, Any],
     last_asked_slot: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, str | int | bool | None]:
     msg = (rep_message or "").strip()
     if not msg:
@@ -1253,7 +1270,7 @@ def _extract_coach_slot_updates(
                 break
 
     # 4. Competitor
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     self_brand = profile_mod.self_brand_words(prof)
     self_brand_alts = "|".join(re.escape(w) for w in sorted(self_brand, key=len, reverse=True) if w)
     only_us_group = f"(?:us|{self_brand_alts})" if self_brand_alts else "us"
@@ -1777,6 +1794,7 @@ def _build_local_human_ack(
     comp_display: str,
     is_blank: bool,
     prev_replies: list[str],
+    workspace_id: str | None = None,
 ) -> str:
     """Build a natural, varied, non-'Noted' reaction to the rep's latest turn."""
     last_prev = (prev_replies[-1] if prev_replies else "").strip().lower()
@@ -1818,7 +1836,7 @@ def _build_local_human_ack(
         else:
             fact_bits.append(f"evaluating {comp_val}")
     if slot_updates.get("pain"):
-        prof_ack = profile_mod.get_profile()
+        prof_ack = profile_mod.get_profile(workspace_id)
         if any(k in low_msg for k in ("covert", "discreet", "secret", "hide", "don't want", "dont want")):
             fact_bits.append("discreet rollout is a clear requirement")
         else:
@@ -1865,7 +1883,10 @@ def _build_local_human_ack(
     return chosen
 
 
-def _local_extract_coach(prompt: str) -> dict[str, Any]:
+def _local_extract_coach(
+    prompt: str,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     all_labels = (
         "CUSTOMER", "COMPANY", "TITLE", "CITY", "INDUSTRY", "STAGE", "AMOUNT",
         "CONVERSION_PCT", "CONVERSION_TIER", "BEST_TIME_WINDOW", "CURRENT_SLOTS_JSON",
@@ -1927,6 +1948,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
         rep_message,
         current_slots,
         last_asked_slot=last_asked_slot,
+        workspace_id=workspace_id,
     )
     merged = {**current_slots, **slot_updates}
 
@@ -1948,6 +1970,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
             comp_display=comp_display,
             is_blank=is_blank,
             prev_replies=prev_replies,
+            workspace_id=workspace_id,
         )
         if rep_is_continuing:
             short_acks = (
@@ -1988,7 +2011,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
             reply = f"{intro}{proof_note} Ready to book {best_win}?"
             next_q = None
 
-    prof = profile_mod.get_profile()
+    prof = profile_mod.get_profile(workspace_id)
     product_name = prof["product_name"]
     value_props = prof.get("value_props") or []
     lead_vp = value_props[0] if value_props else (prof.get("one_liner") or f"{product_name}'s core workflow")
@@ -2038,15 +2061,19 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
     }
 
 
-def _local_fallback(prompt: str, schema: type[BaseModel] | dict[str, Any]) -> dict[str, Any]:
+def _local_fallback(
+    prompt: str,
+    schema: type[BaseModel] | dict[str, Any],
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
     json_schema = _schema_to_json(schema)
     props = json_schema.get("properties", {})
     if "slot_updates" in props and "talking_points" in props and "private_notes" in props:
-        raw = _local_extract_coach(prompt)
+        raw = _local_extract_coach(prompt, workspace_id=workspace_id)
     elif "questions" in props and "likely_objection" in props:
-        raw = _local_extract_prep(prompt)
+        raw = _local_extract_prep(prompt, workspace_id=workspace_id)
     else:
-        raw = _local_extract_plan(prompt)
+        raw = _local_extract_plan(prompt, workspace_id=workspace_id)
     return _validate_output(raw, schema)
 
 
@@ -2054,19 +2081,22 @@ def call_structured(
     prompt: str,
     schema: type[BaseModel] | dict[str, Any],
     max_tokens: int = 400,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute structured JSON generation via OpenAI-compatible provider -> local rules."""
     fallback_key = get_fallback_api_key()
     if fallback_key:
         try:
-            result = _call_openai_compatible(prompt, schema, fallback_key, max_tokens=max_tokens)
+            result = _call_openai_compatible(
+                prompt, schema, fallback_key, max_tokens=max_tokens, workspace_id=workspace_id
+            )
             set_last_engine(_fallback_engine_name())
             return result
         except Exception as exc:
             logger.warning("LLM API call failed (%s); using deterministic local fallback.", exc.__class__.__name__)
 
     set_last_engine("local")
-    return _local_fallback(prompt, schema)
+    return _local_fallback(prompt, schema, workspace_id=workspace_id)
 
 
 # --- Incremental JSON `reply` sentence extractor & streaming coach turn ---
@@ -2278,7 +2308,10 @@ def extract_reply_sentences(deltas: Iterable[str]) -> Iterator[str]:
         yield sent
 
 
-def stream_coach_turn(prompt: str) -> Iterator[dict[str, Any]]:
+def stream_coach_turn(
+    prompt: str,
+    workspace_id: str | None = None,
+) -> Iterator[dict[str, Any]]:
     """Stream a `CoachTurn` from the LLM, yielding `sentence` events as `reply` arrives and `turn` at the end."""
     from app.models import CoachTurn
 
@@ -2286,7 +2319,9 @@ def stream_coach_turn(prompt: str) -> Iterator[dict[str, Any]]:
     extractor = IncrementalReplyExtractor()
     chunks: list[str] = []
 
-    for delta in stream_structured(prompt, CoachTurn, api_key, max_tokens=220):
+    for delta in stream_structured(
+        prompt, CoachTurn, api_key, max_tokens=220, workspace_id=workspace_id
+    ):
         chunks.append(delta)
         for sent in extractor.feed(delta):
             cleaned_sent = _clean_plain_text(sent)

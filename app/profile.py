@@ -2,14 +2,34 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Iterator
 
 from app.config import get_db_path
 from app.db import get_conn, init_db, now_iso, row_to_dict
+
+_ACTIVE_WORKSPACE_ID: ContextVar[str | None] = ContextVar(
+    "gv_active_workspace_id", default=None
+)
+_DEFAULT_WORKSPACE_KEY = "__default__"
+
+
+@contextmanager
+def workspace_scope(workspace_id: str | None) -> Iterator[None]:
+    """Bind an active workspace_id for nested profile reads when not passed explicitly."""
+    if workspace_id is None:
+        yield
+        return
+    token = _ACTIVE_WORKSPACE_ID.set(workspace_id)
+    try:
+        yield
+    finally:
+        _ACTIVE_WORKSPACE_ID.reset(token)
 
 MAX_PAYLOAD_BYTES = 32 * 1024
 MAX_PRODUCT_NAME_LEN = 80
@@ -433,8 +453,13 @@ def _row_to_profile(row: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def get_profile_meta(db_path: Path | None = None) -> dict[str, Any]:
+def get_profile_meta(
+    workspace_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
     """Read the current product profile along with template_slug and updated_at."""
+    eff_ws = workspace_id if workspace_id is not None else _ACTIVE_WORKSPACE_ID.get()
+    lookup_ws = eff_ws if eff_ws is not None else _DEFAULT_WORKSPACE_KEY
     target = db_path or get_db_path()
     if not target.exists():
         return {
@@ -445,7 +470,10 @@ def get_profile_meta(db_path: Path | None = None) -> dict[str, Any]:
     try:
         with get_conn(target) as conn:
             row = row_to_dict(
-                conn.execute("SELECT * FROM product_profiles WHERE id = 1").fetchone()
+                conn.execute(
+                    "SELECT * FROM product_profiles WHERE workspace_id = ?",
+                    (lookup_ws,),
+                ).fetchone()
             )
     except Exception:
         return {
@@ -468,13 +496,17 @@ def get_profile_meta(db_path: Path | None = None) -> dict[str, Any]:
     }
 
 
-def get_profile(db_path: Path | None = None) -> dict[str, Any]:
+def get_profile(
+    workspace_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
     """Return the active product profile dict (fresh DB read, merged over defaults)."""
-    return get_profile_meta(db_path=db_path)["profile"]
+    return get_profile_meta(workspace_id=workspace_id, db_path=db_path)["profile"]
 
 
 def save_profile(
     updates: dict[str, Any],
+    workspace_id: str | None = None,
     *,
     template_slug: str | None = "custom",
     db_path: Path | None = None,
@@ -494,10 +526,13 @@ def save_profile(
     for k, v in updates.items():
         cleaned_updates[k] = _validate_field_value(k, v)
 
+    eff_ws = workspace_id if workspace_id is not None else _ACTIVE_WORKSPACE_ID.get()
+    store_ws = eff_ws if eff_ws is not None else _DEFAULT_WORKSPACE_KEY
+
     target = db_path or get_db_path()
     init_db(target)
 
-    current = get_profile(db_path=target)
+    current = get_profile(workspace_id=store_ws, db_path=target)
     merged = {**current, **cleaned_updates}
     validated = validate_profile(merged)
     ts = now_iso()
@@ -506,11 +541,11 @@ def save_profile(
         conn.execute(
             """
             INSERT INTO product_profiles (
-                id, template_slug, product_name, crm_label, category, one_liner,
+                workspace_id, template_slug, product_name, crm_label, category, one_liner,
                 pricing_model, currency, greeting, default_deal_title_tpl,
                 value_props, competitors, proof_points, discovery_questions, updated_at
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(workspace_id) DO UPDATE SET
                 template_slug = excluded.template_slug,
                 product_name = excluded.product_name,
                 crm_label = excluded.crm_label,
@@ -527,6 +562,7 @@ def save_profile(
                 updated_at = excluded.updated_at
             """,
             (
+                store_ws,
                 template_slug,
                 validated["product_name"],
                 validated["crm_label"],
@@ -547,13 +583,22 @@ def save_profile(
     return validated
 
 
-def apply_template(slug: str, db_path: Path | None = None) -> dict[str, Any]:
+def apply_template(
+    slug: str,
+    workspace_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
     """Apply a built-in vertical template by slug and persist it as the active profile."""
     clean_slug = (slug or "").strip()
     tpl = TEMPLATES.get(clean_slug)
     if tpl is None:
         raise LookupError(f"Unknown product profile template: '{clean_slug}'")
-    return save_profile(deepcopy(tpl["profile"]), template_slug=clean_slug, db_path=db_path)
+    return save_profile(
+        deepcopy(tpl["profile"]),
+        workspace_id=workspace_id,
+        template_slug=clean_slug,
+        db_path=db_path,
+    )
 
 
 def list_templates() -> list[dict[str, Any]]:
