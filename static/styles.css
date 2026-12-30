@@ -56,6 +56,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font-family: inherit;
   font-size: 15px;
@@ -182,8 +183,13 @@ button {
   line-height: 1.4;
 }
 
-.btn-sign-out {
+.btn-popover-action {
   margin-top: 10px;
+  width: 100%;
+}
+
+.btn-sign-out {
+  margin-top: 8px;
   width: 100%;
 }
 
@@ -2712,7 +2718,7 @@ body.in-voice-call .toast {
 }
 
 /* ============================================================================
-   HOME COMMAND CENTER & SAMPLE CRM (MeraCRM)
+   HOME COMMAND CENTER & SAMPLE CRM
    ============================================================================ */
 
 .wide-col {
@@ -3231,7 +3237,7 @@ button.kpi-card:hover {
   gap: 8px;
 }
 
-/* Sample CRM (MeraCRM) View */
+/* Sample CRM View */
 .crm-summary-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3954,5 +3960,459 @@ button.kpi-card:hover .kpi-arrow {
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+  }
+}
+
+/* ============================================================================
+   SETTINGS & PRODUCT FULL-SCREEN SHEET
+   ============================================================================ */
+
+body.settings-open {
+  overflow: hidden;
+}
+
+.settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.settings-header {
+  flex-shrink: 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.settings-header-inner {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 16px calc(36px + env(safe-area-inset-bottom, 0px));
+}
+
+.settings-inner {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-hint {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.settings-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.templates-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.template-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.template-card.active {
+  border-color: var(--accent);
+  background: #F6FBF8;
+}
+
+.template-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.template-card-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.template-card-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.template-card-foot {
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-form .field-input:disabled,
+.settings-form .field-textarea:disabled {
+  background: var(--soft);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.settings-form-actions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Google Calendar section */
+.settings-google-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.google-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.google-status-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.google-status-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+/* Team section */
+.members-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.member-row:last-child {
+  border-bottom: none;
+}
+
+.member-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.member-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.member-email {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.member-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.settings-invite-wrap {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.invite-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.invite-role-col {
+  width: 100%;
+}
+
+.inline-error {
+  padding: 9px 12px;
+  border-radius: var(--radius-control);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.invite-result {
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(14, 159, 110, 0.25);
+}
+
+.invite-link-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.invite-link-row .field-input {
+  background: var(--surface);
+  font-size: 13px;
+}
+
+/* ============================================================================
+   FIRST-RUN ONBOARDING WIZARD
+   ============================================================================ */
+
+.onboarding-backdrop {
+  align-items: center;
+  padding: 16px;
+}
+
+.onboarding-card {
+  border-radius: var(--radius-card);
+  padding: 16px 18px 20px;
+  max-width: 480px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.onboarding-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.onboarding-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.onboarding-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+  transition: width 0.18s, background 0.18s;
+}
+
+.onboarding-dot.active {
+  width: 22px;
+  background: var(--accent);
+}
+
+.onboarding-dot.done {
+  background: var(--accent);
+  opacity: 0.45;
+}
+
+.onboarding-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.onboarding-chips {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.onboarding-form {
+  margin-top: 14px;
+}
+
+.onboarding-actions {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.onboarding-checklist {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboarding-checklist li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.onboarding-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   CALM EMPTY STATES
+   ============================================================================ */
+
+.empty-state-card {
+  padding: 24px 18px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.empty-state-msg {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.45;
+  max-width: 360px;
+}
+
+.empty-state-inline {
+  padding: 18px 12px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (min-width: 600px) {
+  .templates-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .invite-form-row {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .invite-role-col {
+    width: 132px;
+    flex-shrink: 0;
+  }
+
+  .invite-link-row {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .invite-link-row .field-input {
+    flex: 1;
+  }
+
+  .onboarding-card {
+    padding: 20px 24px 24px;
   }
 }

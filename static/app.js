@@ -22,10 +22,30 @@
     user: null,
     workspace: null,
     role: null,
-    profile: null,
+    profile: { product_name: "GroundVoice", crm_label: "CRM" },
     health: null,
     stats: null,
     activeScreen: "home",
+
+    // Settings sheet state
+    settings: {
+      open: false,
+      fullProfile: null,
+      templateSlug: null,
+      templates: [],
+      members: [],
+      googleStatus: null,
+    },
+
+    // Onboarding wizard state
+    onboarding: {
+      open: false,
+      step: 1,
+      fullProfile: null,
+      selectedProfile: null,
+      selectedSlug: null,
+      templates: [],
+    },
 
     // Home & Sample CRM state
     dashboard: null,
@@ -125,6 +145,42 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function productName() {
+    return (state.profile && state.profile.product_name) || "GroundVoice";
+  }
+
+  function crmLabel() {
+    return (state.profile && state.profile.crm_label) || "CRM";
+  }
+
+  function currentRepName() {
+    return (state.user && state.user.name) || state.rep || "";
+  }
+
+  function applyBrandLabels() {
+    const crm = crmLabel();
+    const prod = productName();
+    document.querySelectorAll('[data-brand="crm"]').forEach((node) => {
+      node.textContent = crm;
+    });
+    document.querySelectorAll('[data-brand="product"]').forEach((node) => {
+      node.textContent = prod;
+    });
+    const detailCrmBtn = el("btn-detail-open-crm");
+    if (detailCrmBtn) {
+      detailCrmBtn.textContent = `Open in ${crm}`;
+    }
+    if (state.dashboard) {
+      renderHomeKpis(state.dashboard.kpis);
+      if (state.homeKpiView) {
+        renderHomeKpiDetail();
+      }
+    }
+    if (state.crmData) {
+      renderCrmView();
+    }
   }
 
   function engineDisplayName(engine) {
@@ -334,9 +390,14 @@
     state.user = me.user || null;
     state.workspace = me.workspace || null;
     state.role = me.role || null;
-    state.profile = me.profile || null;
+    const rawProf = (me && me.profile) || {};
+    state.profile = {
+      product_name: (rawProf.product_name && String(rawProf.product_name).trim()) || "GroundVoice",
+      crm_label: (rawProf.crm_label && String(rawProf.crm_label).trim()) || "CRM",
+    };
     state.rep = (me.user && me.user.name) || "";
     syncRepUi();
+    applyBrandLabels();
     renderHomeGreeting();
     return me;
   }
@@ -424,6 +485,7 @@
     const target = screenName === "note" ? "coach" : screenName;
     state.activeScreen = target;
     toggleRepPopover(false);
+    closeSettingsSheet();
     closeScheduleSheet();
     closeMeetingModal();
     closeProspectModal();
@@ -492,7 +554,9 @@
       const list = await apiJson(`/api/customers?q=${encodeURIComponent(query)}`);
       if (seq !== state.coachSearchSeq) return;
       if (!list || !list.length) {
-        box.innerHTML = `<div class="list-empty">No matching customers. Try another search or start a blank chat.</div>`;
+        box.innerHTML = query
+          ? `<div class="list-empty">No matching customers. Try another search or start a conversation above.</div>`
+          : `<div class="empty-state-inline"><p class="empty-state-msg">No clients yet — start a conversation above and mention any prospect.</p></div>`;
         return;
       }
       box.innerHTML = list
@@ -601,7 +665,7 @@
     el("coach-session-view").classList.add("hidden");
     el("coach-loading").classList.remove("hidden");
 
-    const payload = { rep: state.rep || "Priya" };
+    const payload = { rep: currentRepName() };
     if (customerId !== null && customerId !== undefined) {
       payload.customer_id = customerId;
     }
@@ -1100,9 +1164,9 @@
     const nameEl = el("call-customer-name");
     const displayName = cust
       ? [cust.name, cust.company].filter(Boolean).join(" · ")
-      : "Mera Coach";
+      : "AI Agent";
     if (avatarEl) {
-      avatarEl.textContent = initialOf((cust && (cust.name || cust.company)) || "M");
+      avatarEl.textContent = initialOf((cust && (cust.name || cust.company)) || "A");
     }
     if (nameEl) {
       nameEl.textContent = displayName;
@@ -2088,7 +2152,7 @@
     state.coachSession = updated;
     if (updated && updated.synced && updated.synced.ok) {
       state.coachLastSyncedId = updated.session_id;
-      showToast("Synced to MeraCRM");
+      showToast(`Synced to ${crmLabel()}`);
       refreshStatsSilent();
       loadDashboard();
       loadCrmOverview();
@@ -2702,7 +2766,7 @@
 
     const fd = new FormData();
     fd.append("audio", blob, "note.webm");
-    fd.append("rep", state.rep || "Priya");
+    fd.append("rep", currentRepName());
 
     const controller = new AbortController();
     cv.abortController = controller;
@@ -2758,7 +2822,7 @@
       state.coachSession = res.session;
       if (res.session.synced && res.session.synced.ok) {
         state.coachLastSyncedId = res.session.session_id;
-        showToast("Synced to MeraCRM");
+        showToast(`Synced to ${crmLabel()}`);
         refreshStatsSilent();
         loadDashboard();
         loadCrmOverview();
@@ -2935,7 +2999,7 @@
       : "AI Sales Agent";
     const headerSub = cust
       ? [cust.title, formatIndustry(cust.industry), cust.city].filter(Boolean).join(" · ")
-      : "Mention any existing or new client — I'll pull context, coach you, and sync updates to MeraCRM.";
+      : `Mention any existing or new client — I'll pull context, coach you, and sync updates to ${crmLabel()}.`;
 
     const stageLabel = slots.stage || (deal && deal.stage) || "";
     const amtVal = slots.amount || (deal && deal.amount);
@@ -3174,8 +3238,8 @@
       }
       state.coachLastSyncedId = state.coachSession.session_id;
       const summary = (res && res.written && res.written.length)
-        ? `Synced to MeraCRM · ${res.written[0]}`
-        : "Synced to MeraCRM";
+        ? `Synced to ${crmLabel()} · ${res.written[0]}`
+        : `Synced to ${crmLabel()}`;
       showToast(summary);
       renderCoachSession(state.coachSession);
       if (state.coachVoice.notesOpen) {
@@ -3249,7 +3313,7 @@
       state.coachSession = updated;
       if (updated && updated.synced && updated.synced.ok) {
         state.coachLastSyncedId = updated.session_id;
-        showToast("Synced to MeraCRM");
+        showToast(`Synced to ${crmLabel()}`);
         refreshStatsSilent();
         loadDashboard();
         loadCrmOverview();
@@ -3344,7 +3408,7 @@
       if (state.coachVoice.notesOpen) {
         renderCallNotesSheet();
       }
-      showToast("Note saved to MeraCRM");
+      showToast(`Note saved to ${crmLabel()}`);
       refreshStatsSilent();
       loadCrmOverview();
     } catch (err) {
@@ -3509,7 +3573,7 @@
 
     const fd = new FormData();
     fd.append("audio", blob, "note.webm");
-    fd.append("rep", state.rep || "Priya");
+    fd.append("rep", currentRepName());
 
     try {
       const res = await apiJson("/api/voice", { method: "POST", body: fd });
@@ -3546,7 +3610,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           transcript,
-          rep: state.rep || "Priya",
+          rep: currentRepName(),
         }),
       });
       renderReviewSheet(res.plan);
@@ -4010,9 +4074,42 @@
         : state.deals.filter((d) => d.tier === state.tierFilter);
 
     if (!filtered.length) {
+      if (!state.deals.length) {
+        container.innerHTML = `
+          <div class="empty-state-card">
+            <p class="empty-state-msg">No deals yet — record your first debrief on AI Agent.</p>
+            <button id="btn-pipeline-empty-coach" class="btn btn-primary btn-sm" type="button">Open AI Agent</button>
+          </div>
+        `;
+        const cta = el("btn-pipeline-empty-coach");
+        if (cta) {
+          cta.addEventListener("click", () => {
+            switchScreen("coach");
+            startCoachSession(null);
+          });
+        }
+        return;
+      }
       const labelMap = { A: "hot", B: "warm", C: "cold" };
       const lbl = labelMap[state.tierFilter] || "";
-      container.innerHTML = `<div class="list-empty">No ${lbl ? lbl + " " : ""}deals right now.</div>`;
+      container.innerHTML = `
+        <div class="empty-state-card">
+          <p class="empty-state-msg">No ${lbl ? lbl + " " : ""}deals right now.</p>
+          <button id="btn-pipeline-reset-filter" class="btn btn-secondary btn-sm" type="button">Show all deals</button>
+        </div>
+      `;
+      const resetBtn = el("btn-pipeline-reset-filter");
+      if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+          state.tierFilter = "all";
+          document.querySelectorAll("#tier-filters .seg-btn").forEach((b) => {
+            const active = b.dataset.tier === "all";
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-pressed", String(active));
+          });
+          renderDealsList();
+        });
+      }
       return;
     }
 
@@ -4225,7 +4322,7 @@
 
         <div class="detail-footer">
           <button id="btn-detail-prep-call" class="btn btn-primary" type="button">Talk to AI Agent</button>
-          <button id="btn-detail-open-crm" class="btn btn-secondary" type="button">Open in MeraCRM</button>
+          <button id="btn-detail-open-crm" class="btn btn-secondary" type="button">Open in ${escapeHtml(crmLabel())}</button>
         </div>
       </div>
     `;
@@ -4301,7 +4398,7 @@
   }
 
   // ===========================================================================
-  // HOME COMMAND CENTER & SAMPLE CRM (MeraCRM)
+  // HOME COMMAND CENTER & SAMPLE CRM
   // ===========================================================================
 
   function formatCompactInr(amount) {
@@ -4689,7 +4786,7 @@
         <div class="kpi-detail-section">
           <div class="kpi-detail-section-head">
             <h2 class="h2">Completed activity history (${doneTasks.length})</h2>
-            <span class="caption">Past milestones already logged in MeraCRM</span>
+            <span class="caption">Past milestones already logged in ${escapeHtml(crmLabel())}</span>
           </div>
           <div class="kpi-detail-list">${doneTasksHtml}</div>
         </div>
@@ -4803,7 +4900,7 @@
         </div>
         <div class="kpi-value">${escapeHtml(kpis.voice_captures)}</div>
         <div class="kpi-sub-row">
-          <span class="kpi-sub">MeraCRM captures</span>
+          <span class="kpi-sub">${escapeHtml(crmLabel())} captures</span>
           <span class="kpi-arrow" aria-hidden="true">→</span>
         </div>
       </button>
@@ -4894,7 +4991,19 @@
       badge.className = `pill ${list.some((n) => n.priority === "high") ? "pill-danger" : "pill-accent"}`;
     }
     if (!list.length) {
-      box.innerHTML = `<div class="list-empty">All clear</div>`;
+      box.innerHTML = `
+        <div class="empty-state-inline">
+          <p class="empty-state-msg">All clear — no overdue follow-ups. Start a quick check-in on AI Agent.</p>
+          <button id="btn-home-alerts-empty-ai" class="btn btn-secondary btn-xs" type="button">Talk to AI</button>
+        </div>
+      `;
+      const btn = el("btn-home-alerts-empty-ai");
+      if (btn) {
+        btn.addEventListener("click", () => {
+          switchScreen("coach");
+          startCoachSession(null);
+        });
+      }
       return;
     }
 
@@ -4939,7 +5048,38 @@
     });
 
     if (!filtered.length) {
-      box.innerHTML = `<div class="list-empty">No meetings</div>`;
+      if (all.length && filter !== "all") {
+        box.innerHTML = `
+          <div class="empty-state-inline">
+            <p class="empty-state-msg">No ${escapeHtml(filter)} meetings right now.</p>
+            <button id="btn-home-mtg-show-all" class="btn btn-secondary btn-xs" type="button">Show all</button>
+          </div>
+        `;
+        const btn = el("btn-home-mtg-show-all");
+        if (btn) {
+          btn.addEventListener("click", () => {
+            state.homeMeetingFilter = "all";
+            document.querySelectorAll("#home-meeting-filters .filter-pill").forEach((p) => {
+              p.classList.toggle("active", p.dataset.filter === "all");
+            });
+            renderHomeMeetings(all);
+          });
+        }
+        return;
+      }
+      box.innerHTML = `
+        <div class="empty-state-inline">
+          <p class="empty-state-msg">No meetings yet — debrief a call or book a follow-up on AI Agent.</p>
+          <button id="btn-home-mtg-empty-ai" class="btn btn-secondary btn-xs" type="button">Open AI Agent</button>
+        </div>
+      `;
+      const btn = el("btn-home-mtg-empty-ai");
+      if (btn) {
+        btn.addEventListener("click", () => {
+          switchScreen("coach");
+          startCoachSession(null);
+        });
+      }
       return;
     }
 
@@ -5098,7 +5238,7 @@
         body: JSON.stringify(payload),
       });
       closeMeetingModal();
-      showToast("Meeting saved to MeraCRM");
+      showToast(`Meeting saved to ${crmLabel()}`);
       loadDashboard();
       runCoachCustomerSearch(el("coach-customer-search").value || "");
       if (state.activeScreen === "crm" || state.crmData) {
@@ -5158,7 +5298,7 @@
       closeProspectModal();
       const pct = res.prediction ? Math.round(res.prediction.probability * 100) : null;
       showToast(
-        `Added ${payload.company} to MeraCRM` + (pct !== null ? ` (${pct}% win chance)` : "")
+        `Added ${payload.company} to ${crmLabel()}` + (pct !== null ? ` (${pct}% win chance)` : "")
       );
       loadDashboard();
       runCoachCustomerSearch(el("coach-customer-search").value || "");
@@ -5173,7 +5313,7 @@
     }
   }
 
-  // --- Sample CRM (MeraCRM) View ---
+  // --- Sample CRM View ---
   function matchesCrmQuery(obj, q) {
     if (!q) return true;
     const hay = JSON.stringify(obj || {}).toLowerCase();
@@ -5223,206 +5363,234 @@
 
     if (!box) return;
     if (!data) {
-      box.innerHTML = `<div class="surface-card list-empty">Loading MeraCRM records…</div>`;
+      box.innerHTML = `<div class="surface-card list-empty">Loading ${escapeHtml(crmLabel())} records…</div>`;
       return;
     }
 
     renderCrmSummary(data.summary);
 
     const q = (state.crmSearch || "").trim().toLowerCase();
+    const crmName = crmLabel();
+
+    const renderCrmEmptyCard = (message, showClearSearch) => {
+      if (showClearSearch && q) {
+        return `
+          <div class="surface-card empty-state-card">
+            <p class="empty-state-msg">${escapeHtml(message)}</p>
+            <button class="btn btn-secondary btn-sm crm-clear-search" type="button">Clear search</button>
+          </div>
+        `;
+      }
+      return `
+        <div class="surface-card empty-state-card">
+          <p class="empty-state-msg">${escapeHtml(message)}</p>
+          <button class="btn btn-primary btn-sm crm-empty-ai-btn" type="button">Open AI Agent</button>
+        </div>
+      `;
+    };
 
     if (state.crmTab === "captures") {
       const captures = (data.voice_captures || []).filter((c) => matchesCrmQuery(c, q));
       if (!captures.length) {
-        box.innerHTML = `
-          <div class="surface-card list-empty">
-            No AI captures match your filter yet. Start a conversation in <strong>AI Agent</strong> and say “sync to CRM” to see structured CRM updates here.
-          </div>
-        `;
-        return;
+        box.innerHTML = q
+          ? renderCrmEmptyCard(`No AI captures match "${state.crmSearch.trim()}".`, true)
+          : renderCrmEmptyCard(
+              `No AI captures yet — start a debrief on AI Agent and sync to ${crmName}.`,
+              false
+            );
+      } else {
+        box.innerHTML = captures
+          .map((c) => {
+            const statusTone =
+              c.status === "confirmed" || c.status === "synced"
+                ? "pill-accent"
+                : c.status === "cancelled"
+                ? "pill-danger"
+                : "pill-warn";
+            const statusText =
+              c.status === "confirmed"
+                ? `Synced to ${crmName}`
+                : c.status === "synced"
+                ? "AI synced"
+                : c.status;
+            return `
+              <article class="capture-card">
+                <div class="capture-card-head">
+                  <div class="capture-card-id">
+                    <span class="pill pill-neutral">${escapeHtml(c.channel)}</span>
+                    <span class="pill ${statusTone}">${escapeHtml(statusText)}</span>
+                    <span class="caption">${escapeHtml(c.rep || currentRepName())} · ${escapeHtml(formatBookedDateTime(c.timestamp))}</span>
+                  </div>
+                  <div class="meeting-actions">
+                    ${
+                      c.deal_id
+                        ? `<button class="btn btn-secondary btn-xs crm-open-deal" data-did="${c.deal_id}" type="button">Open deal</button>`
+                        : ""
+                    }
+                    ${
+                      c.customer_id
+                        ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${c.customer_id}" type="button">Talk to AI</button>`
+                        : ""
+                    }
+                  </div>
+                </div>
+
+                <div class="capture-transcript-box">
+                  <div class="capture-transcript-label">Conversation Captured</div>
+                  <div class="capture-transcript-text">“${escapeHtml(c.transcript)}”</div>
+                </div>
+
+                <div>
+                  <div class="capture-transcript-label" style="margin-bottom:8px;">Structured CRM Fields Extracted &amp; Written</div>
+                  <div class="capture-fields-grid">
+                    ${(c.captured_fields || [])
+                      .map(
+                        (f) => `
+                      <div class="capture-field-cell">
+                        <div class="capture-field-k">${escapeHtml(f.field)}</div>
+                        <div class="capture-field-v">${escapeHtml(f.value)}</div>
+                      </div>
+                    `
+                      )
+                      .join("")}
+                  </div>
+                </div>
+
+                ${
+                  c.summary_note
+                    ? `<div class="capture-card-foot"><span class="caption"><strong>CRM Note saved:</strong> ${escapeHtml(c.summary_note)}</span></div>`
+                    : ""
+                }
+              </article>
+            `;
+          })
+          .join("");
       }
-
-      box.innerHTML = captures
-        .map((c) => {
-          const statusTone =
-            c.status === "confirmed" || c.status === "synced"
-              ? "pill-accent"
-              : c.status === "cancelled"
-              ? "pill-danger"
-              : "pill-warn";
-          const statusText =
-            c.status === "confirmed"
-              ? "Synced to CRM"
-              : c.status === "synced"
-              ? "AI synced"
-              : c.status;
-          return `
-            <article class="capture-card">
-              <div class="capture-card-head">
-                <div class="capture-card-id">
-                  <span class="pill pill-neutral">${escapeHtml(c.channel)}</span>
-                  <span class="pill ${statusTone}">${escapeHtml(statusText)}</span>
-                  <span class="caption">${escapeHtml(c.rep || "Priya")} · ${escapeHtml(formatBookedDateTime(c.timestamp))}</span>
-                </div>
-                <div class="meeting-actions">
-                  ${
-                    c.deal_id
-                      ? `<button class="btn btn-secondary btn-xs crm-open-deal" data-did="${c.deal_id}" type="button">Open deal</button>`
-                      : ""
-                  }
-                  ${
-                    c.customer_id
-                      ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${c.customer_id}" type="button">Talk to AI</button>`
-                      : ""
-                  }
-                </div>
-              </div>
-
-              <div class="capture-transcript-box">
-                <div class="capture-transcript-label">Conversation Captured</div>
-                <div class="capture-transcript-text">“${escapeHtml(c.transcript)}”</div>
-              </div>
-
-              <div>
-                <div class="capture-transcript-label" style="margin-bottom:8px;">Structured CRM Fields Extracted &amp; Written</div>
-                <div class="capture-fields-grid">
-                  ${(c.captured_fields || [])
-                    .map(
-                      (f) => `
-                    <div class="capture-field-cell">
-                      <div class="capture-field-k">${escapeHtml(f.field)}</div>
-                      <div class="capture-field-v">${escapeHtml(f.value)}</div>
-                    </div>
-                  `
-                    )
-                    .join("")}
-                </div>
-              </div>
-
-              ${
-                c.summary_note
-                  ? `<div class="capture-card-foot"><span class="caption"><strong>CRM Note saved:</strong> ${escapeHtml(c.summary_note)}</span></div>`
-                  : ""
-              }
-            </article>
-          `;
-        })
-        .join("");
     } else if (state.crmTab === "contacts") {
       const contacts = (data.customers || []).filter((c) => matchesCrmQuery(c, q));
       if (!contacts.length) {
-        box.innerHTML = `<div class="surface-card list-empty">No matching contacts in MeraCRM.</div>`;
-        return;
-      }
-      box.innerHTML = `
-        <div class="crm-table-wrap">
-          <table class="crm-table">
-            <thead>
-              <tr>
-                <th>Contact &amp; Company</th>
-                <th>Source</th>
-                <th>Contact Info</th>
-                <th>Active Deal</th>
-                <th>Activity</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${contacts
-                .map((c) => {
-                  const srcTone =
-                    c.source === "voice_agent" || c.source === "voice_note"
-                      ? "pill-accent"
-                      : c.source === "manual_prospect" || c.source === "manual_meeting"
-                      ? "pill-warn"
-                      : "pill-neutral";
-                  return `
-                    <tr>
-                      <td>
-                        <div class="td-strong">${escapeHtml(c.name)}</div>
-                        <div class="td-sub">${escapeHtml(c.company || "")}${c.city ? ` · ${escapeHtml(c.city)}` : ""}${c.industry ? ` · ${escapeHtml(formatIndustry(c.industry))}` : ""}</div>
-                      </td>
-                      <td><span class="pill ${srcTone}">${escapeHtml(formatSourceLabel(c.source))}</span></td>
-                      <td>
-                        <div>${escapeHtml(c.phone || "—")}</div>
-                        <div class="td-sub">${escapeHtml(c.email || "")}</div>
-                      </td>
-                      <td>
-                        ${
-                          c.deal_stage
-                            ? `<div class="td-strong">${escapeHtml(c.deal_stage)}</div><div class="td-sub">${escapeHtml(formatInr(c.deal_amount))}</div>`
-                            : `<span class="caption">No deal</span>`
-                        }
-                      </td>
-                      <td>
-                        <div class="caption">${c.meetings_count || 0} meetings · ${c.notes_count || 0} notes</div>
-                      </td>
-                      <td>
-                        <div class="meeting-actions" style="justify-content:flex-start;">
-                          <button class="btn btn-secondary btn-xs crm-open-coach" data-cid="${c.id}" type="button">Talk to AI</button>
+        box.innerHTML = q
+          ? renderCrmEmptyCard(`No matching contacts in ${crmName}.`, true)
+          : renderCrmEmptyCard(
+              `No contacts in ${crmName} yet — mention a prospect on AI Agent to add one.`,
+              false
+            );
+      } else {
+        box.innerHTML = `
+          <div class="crm-table-wrap">
+            <table class="crm-table">
+              <thead>
+                <tr>
+                  <th>Contact &amp; Company</th>
+                  <th>Source</th>
+                  <th>Contact Info</th>
+                  <th>Active Deal</th>
+                  <th>Activity</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${contacts
+                  .map((c) => {
+                    const srcTone =
+                      c.source === "voice_agent" || c.source === "voice_note"
+                        ? "pill-accent"
+                        : c.source === "manual_prospect" || c.source === "manual_meeting"
+                        ? "pill-warn"
+                        : "pill-neutral";
+                    return `
+                      <tr>
+                        <td>
+                          <div class="td-strong">${escapeHtml(c.name)}</div>
+                          <div class="td-sub">${escapeHtml(c.company || "")}${c.city ? ` · ${escapeHtml(c.city)}` : ""}${c.industry ? ` · ${escapeHtml(formatIndustry(c.industry))}` : ""}</div>
+                        </td>
+                        <td><span class="pill ${srcTone}">${escapeHtml(formatSourceLabel(c.source))}</span></td>
+                        <td>
+                          <div>${escapeHtml(c.phone || "—")}</div>
+                          <div class="td-sub">${escapeHtml(c.email || "")}</div>
+                        </td>
+                        <td>
                           ${
-                            c.deal_id
-                              ? `<button class="btn btn-ghost btn-xs crm-open-deal" data-did="${c.deal_id}" type="button">Deal</button>`
-                              : ""
+                            c.deal_stage
+                              ? `<div class="td-strong">${escapeHtml(c.deal_stage)}</div><div class="td-sub">${escapeHtml(formatInr(c.deal_amount))}</div>`
+                              : `<span class="caption">No deal</span>`
                           }
-                        </div>
-                      </td>
-                    </tr>
-                  `;
-                })
-                .join("")}
-            </tbody>
-          </table>
-        </div>
-      `;
+                        </td>
+                        <td>
+                          <div class="caption">${c.meetings_count || 0} meetings · ${c.notes_count || 0} notes</div>
+                        </td>
+                        <td>
+                          <div class="meeting-actions" style="justify-content:flex-start;">
+                            <button class="btn btn-secondary btn-xs crm-open-coach" data-cid="${c.id}" type="button">Talk to AI</button>
+                            ${
+                              c.deal_id
+                                ? `<button class="btn btn-ghost btn-xs crm-open-deal" data-did="${c.deal_id}" type="button">Deal</button>`
+                                : ""
+                            }
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
     } else if (state.crmTab === "deals") {
       const deals = (data.deals || []).filter((d) => matchesCrmQuery(d, q));
       if (!deals.length) {
-        box.innerHTML = `<div class="surface-card list-empty">No matching deals in MeraCRM.</div>`;
-        return;
+        box.innerHTML = q
+          ? renderCrmEmptyCard(`No matching deals in ${crmName}.`, true)
+          : renderCrmEmptyCard(
+              `No deals in ${crmName} yet — record your first debrief on AI Agent.`,
+              false
+            );
+      } else {
+        box.innerHTML = `
+          <div class="crm-table-wrap">
+            <table class="crm-table">
+              <thead>
+                <tr>
+                  <th>Deal &amp; Account</th>
+                  <th>Stage</th>
+                  <th>Value</th>
+                  <th>Win Chance</th>
+                  <th>Next Step / Last Note</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                ${deals
+                  .map((d) => {
+                    const pct = Math.round(Number(d.probability || 0) * 100);
+                    const tone = chancePillTone(pct);
+                    return `
+                      <tr>
+                        <td>
+                          <div class="td-strong">${escapeHtml(d.company || d.title)}</div>
+                          <div class="td-sub">${escapeHtml(d.customer_name || "")} · ${escapeHtml(d.title)}${d.competitor ? ` · vs ${escapeHtml(d.competitor)}` : ""}</div>
+                        </td>
+                        <td><span class="pill pill-neutral">${escapeHtml(d.stage)}</span></td>
+                        <td class="td-num">${escapeHtml(formatInr(d.amount))}</td>
+                        <td><span class="pill pill-${tone}">${pct}%</span></td>
+                        <td>
+                          <div>${escapeHtml(d.next_step || "—")}</div>
+                          <div class="td-sub">${escapeHtml((d.last_note || "").slice(0, 72))}</div>
+                        </td>
+                        <td>
+                          <button class="btn btn-secondary btn-xs crm-open-deal" data-did="${d.id}" type="button">Inspect</button>
+                        </td>
+                      </tr>
+                    `;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
       }
-      box.innerHTML = `
-        <div class="crm-table-wrap">
-          <table class="crm-table">
-            <thead>
-              <tr>
-                <th>Deal &amp; Account</th>
-                <th>Stage</th>
-                <th>Value</th>
-                <th>Win Chance</th>
-                <th>Next Step / Last Note</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              ${deals
-                .map((d) => {
-                  const pct = Math.round(Number(d.probability || 0) * 100);
-                  const tone = chancePillTone(pct);
-                  return `
-                    <tr>
-                      <td>
-                        <div class="td-strong">${escapeHtml(d.company || d.title)}</div>
-                        <div class="td-sub">${escapeHtml(d.customer_name || "")} · ${escapeHtml(d.title)}${d.competitor ? ` · vs ${escapeHtml(d.competitor)}` : ""}</div>
-                      </td>
-                      <td><span class="pill pill-neutral">${escapeHtml(d.stage)}</span></td>
-                      <td class="td-num">${escapeHtml(formatInr(d.amount))}</td>
-                      <td><span class="pill pill-${tone}">${pct}%</span></td>
-                      <td>
-                        <div>${escapeHtml(d.next_step || "—")}</div>
-                        <div class="td-sub">${escapeHtml((d.last_note || "").slice(0, 72))}</div>
-                      </td>
-                      <td>
-                        <button class="btn btn-secondary btn-xs crm-open-deal" data-did="${d.id}" type="button">Inspect</button>
-                      </td>
-                    </tr>
-                  `;
-                })
-                .join("")}
-            </tbody>
-          </table>
-        </div>
-      `;
     } else if (state.crmTab === "activity") {
       const events = (data.events || []).filter((e) => matchesCrmQuery(e, q));
       const activities = (data.activities || []).filter((a) => matchesCrmQuery(a, q));
@@ -5450,7 +5618,7 @@
               `;
             })
             .join("")
-        : `<div class="list-empty">No meetings logged yet.</div>`;
+        : `<div class="empty-state-inline"><p class="empty-state-msg">No meetings logged yet — book or debrief one on AI Agent.</p><button class="btn btn-secondary btn-xs crm-empty-ai-btn" type="button">Open AI Agent</button></div>`;
 
       const tasksHtml = activities.length
         ? activities
@@ -5467,7 +5635,7 @@
               `;
             })
             .join("")
-        : `<div class="list-empty">No tasks in CRM.</div>`;
+        : `<div class="empty-state-inline"><p class="empty-state-msg">No tasks in ${escapeHtml(crmName)} yet — next steps appear here after each debrief.</p></div>`;
 
       box.innerHTML = `
         <div class="crm-activity-grid">
@@ -5475,7 +5643,7 @@
             <div class="panel-head">
               <div>
                 <h2 class="h2">Meetings (${events.length})</h2>
-                <p class="caption">Calendar events captured via AI Agent and CRM</p>
+                <p class="caption">Calendar events captured via AI Agent and ${escapeHtml(crmName)}</p>
               </div>
             </div>
             <div class="meeting-list">${eventsHtml}</div>
@@ -5495,46 +5663,64 @@
     } else if (state.crmTab === "notes") {
       const notes = (data.notes || []).filter((n) => matchesCrmQuery(n, q));
       if (!notes.length) {
-        box.innerHTML = `<div class="surface-card list-empty">No historical CRM notes match your filter.</div>`;
-        return;
+        box.innerHTML = q
+          ? renderCrmEmptyCard(`No notes match "${state.crmSearch.trim()}".`, true)
+          : renderCrmEmptyCard(
+              `No notes in ${crmName} yet — record a debrief on AI Agent to save call notes.`,
+              false
+            );
+      } else {
+        box.innerHTML = `
+          <div class="crm-notes-grid">
+            ${notes
+              .map((n) => {
+                const accountLine = [n.customer_name, n.company].filter(Boolean).join(" · ");
+                return `
+                  <article class="crm-note-card">
+                    <div class="crm-note-head">
+                      <div class="capture-card-id">
+                        <span class="td-strong">${escapeHtml(accountLine || "CRM Account")}</span>
+                        ${n.deal_stage ? `<span class="pill pill-neutral">${escapeHtml(n.deal_stage)}</span>` : ""}
+                        <span class="caption">${escapeHtml(n.rep || currentRepName())} · ${escapeHtml(formatShortDate(n.created_at))}</span>
+                      </div>
+                      <div class="meeting-actions">
+                        ${
+                          n.deal_id
+                            ? `<button class="btn btn-secondary btn-xs crm-open-deal" data-did="${n.deal_id}" type="button">Open deal</button>`
+                            : ""
+                        }
+                        ${
+                          n.customer_id
+                            ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${n.customer_id}" type="button">Talk to AI</button>`
+                            : ""
+                        }
+                      </div>
+                    </div>
+                    <div class="crm-note-body">${escapeHtml(n.body)}</div>
+                  </article>
+                `;
+              })
+              .join("")}
+          </div>
+        `;
       }
-
-      box.innerHTML = `
-        <div class="crm-notes-grid">
-          ${notes
-            .map((n) => {
-              const accountLine = [n.customer_name, n.company].filter(Boolean).join(" · ");
-              return `
-                <article class="crm-note-card">
-                  <div class="crm-note-head">
-                    <div class="capture-card-id">
-                      <span class="td-strong">${escapeHtml(accountLine || "CRM Account")}</span>
-                      ${n.deal_stage ? `<span class="pill pill-neutral">${escapeHtml(n.deal_stage)}</span>` : ""}
-                      <span class="caption">${escapeHtml(n.rep || "Priya")} · ${escapeHtml(formatShortDate(n.created_at))}</span>
-                    </div>
-                    <div class="meeting-actions">
-                      ${
-                        n.deal_id
-                          ? `<button class="btn btn-secondary btn-xs crm-open-deal" data-did="${n.deal_id}" type="button">Open deal</button>`
-                          : ""
-                      }
-                      ${
-                        n.customer_id
-                          ? `<button class="btn btn-ghost btn-xs crm-open-coach" data-cid="${n.customer_id}" type="button">Talk to AI</button>`
-                          : ""
-                      }
-                    </div>
-                  </div>
-                  <div class="crm-note-body">${escapeHtml(n.body)}</div>
-                </article>
-              `;
-            })
-            .join("")}
-        </div>
-      `;
     }
 
-    // Attach CRM row actions
+    // Attach CRM empty-state & row actions
+    box.querySelectorAll(".crm-empty-ai-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchScreen("coach");
+        startCoachSession(null);
+      });
+    });
+    box.querySelectorAll(".crm-clear-search").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.crmSearch = "";
+        const inp = el("crm-search-input");
+        if (inp) inp.value = "";
+        renderCrmView();
+      });
+    });
     box.querySelectorAll(".crm-open-deal").forEach((btn) => {
       btn.addEventListener("click", () => {
         switchScreen("pipeline");
@@ -5581,11 +5767,750 @@
   }
 
   // ===========================================================================
+  // SETTINGS & PRODUCT SHEET (Profile, Google Calendar, Team)
+  // ===========================================================================
+  function isProfileReadOnly() {
+    return state.role === "rep";
+  }
+
+  function handleCalendarCallbackParams() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const cal = params.get("calendar");
+      if (!cal) return;
+      if (cal === "connected") {
+        showToast("Google Calendar connected");
+      } else if (cal === "error") {
+        const reason = params.get("reason");
+        showToast(
+          reason
+            ? `Google Calendar connection failed: ${reason}`
+            : "Google Calendar connection failed",
+          true
+        );
+      }
+      window.history.replaceState(
+        {},
+        document.title,
+        window.location.pathname + window.location.hash
+      );
+    } catch (_err) {
+      // ignore URL parsing errors
+    }
+  }
+
+  function openSettingsSheet() {
+    toggleRepPopover(false);
+    const sheet = el("settings-sheet");
+    if (!sheet) return;
+    state.settings.open = true;
+    sheet.classList.remove("hidden");
+    document.body.classList.add("settings-open");
+    const sub = el("settings-workspace-sub");
+    if (sub) {
+      const parts = [];
+      if (state.workspace && state.workspace.name) parts.push(state.workspace.name);
+      if (state.role) parts.push(state.role);
+      sub.textContent = parts.join(" · ") || "Workspace configuration";
+    }
+    const scrollBox = sheet.querySelector(".settings-scroll");
+    if (scrollBox) scrollBox.scrollTop = 0;
+    loadSettingsData();
+  }
+
+  function closeSettingsSheet() {
+    const sheet = el("settings-sheet");
+    if (sheet) sheet.classList.add("hidden");
+    state.settings.open = false;
+    document.body.classList.remove("settings-open");
+  }
+
+  async function loadSettingsData() {
+    setupInviteSection();
+    await Promise.all([
+      loadSettingsProfileAndTemplates(),
+      loadGoogleCalendarStatus(),
+      loadSettingsMembers(),
+    ]);
+  }
+
+  async function loadSettingsProfileAndTemplates() {
+    const grid = el("settings-templates-grid");
+    try {
+      const [tplRes, profRes] = await Promise.all([
+        apiJson("/api/profile/templates"),
+        apiJson("/api/profile"),
+      ]);
+      state.settings.templates = (tplRes && tplRes.templates) || [];
+      state.settings.fullProfile = (profRes && profRes.profile) || {};
+      state.settings.templateSlug = (profRes && profRes.template_slug) || null;
+      renderSettingsTemplates();
+      populateProfileForm(state.settings.fullProfile, state.settings.templateSlug);
+    } catch (err) {
+      if (grid) {
+        grid.innerHTML = `<div class="caption">${escapeHtml(err.message || "Could not load product profile.")}</div>`;
+      }
+      showToast(err.message || "Could not load product profile.", true);
+    }
+  }
+
+  function renderSettingsTemplates() {
+    const grid = el("settings-templates-grid");
+    if (!grid) return;
+    const templates = state.settings.templates || [];
+    const readOnly = isProfileReadOnly();
+    if (!templates.length) {
+      grid.innerHTML = `<div class="caption">No starter templates available.</div>`;
+      return;
+    }
+
+    grid.innerHTML = templates
+      .map((tpl) => {
+        const isActive = state.settings.templateSlug && state.settings.templateSlug === tpl.slug;
+        return `
+          <div class="template-card ${isActive ? "active" : ""}">
+            <div class="template-card-head">
+              <span class="template-card-name">${escapeHtml(tpl.name)}</span>
+              ${isActive ? `<span class="pill pill-accent">Active</span>` : ""}
+            </div>
+            <p class="template-card-desc">${escapeHtml(tpl.description || "")}</p>
+            <div class="template-card-foot">
+              <button
+                class="btn btn-secondary btn-xs btn-apply-template"
+                data-slug="${escapeHtml(tpl.slug)}"
+                type="button"
+                ${readOnly ? "disabled" : ""}
+              >
+                Use this template
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    grid.querySelectorAll(".btn-apply-template").forEach((btn) => {
+      btn.addEventListener("click", () => applySettingsTemplate(btn.dataset.slug, btn));
+    });
+  }
+
+  async function applySettingsTemplate(slug, btn) {
+    if (!slug) return;
+    const origText = btn ? btn.textContent : "Use this template";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Applying…";
+    }
+    try {
+      const res = await apiJson("/api/profile/apply-template", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug }),
+      });
+      state.settings.fullProfile = (res && res.profile) || {};
+      state.settings.templateSlug = (res && res.template_slug) || slug;
+      state.profile = {
+        product_name: state.settings.fullProfile.product_name || "GroundVoice",
+        crm_label: state.settings.fullProfile.crm_label || "CRM",
+      };
+      applyBrandLabels();
+      renderSettingsTemplates();
+      populateProfileForm(state.settings.fullProfile, state.settings.templateSlug);
+      showToast("Template applied");
+    } catch (err) {
+      showToast(err.message || "Could not apply template.", true);
+      if (btn) {
+        btn.disabled = isProfileReadOnly();
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  function populateProfileForm(prof, templateSlug) {
+    const p = prof || {};
+    const readOnly = isProfileReadOnly();
+
+    const badge = el("settings-template-badge");
+    if (badge) {
+      if (templateSlug) {
+        const match = (state.settings.templates || []).find((t) => t.slug === templateSlug);
+        badge.textContent = (match && match.name) || templateSlug;
+        badge.classList.remove("hidden");
+      } else {
+        badge.classList.add("hidden");
+      }
+    }
+
+    const hint = el("settings-rep-hint");
+    if (hint) hint.classList.toggle("hidden", !readOnly);
+
+    const setVal = (id, val) => {
+      const node = el(id);
+      if (!node) return;
+      node.value = val || "";
+      node.disabled = readOnly;
+    };
+
+    setVal("prof-product-name", p.product_name);
+    setVal("prof-crm-label", p.crm_label);
+    setVal("prof-category", p.category);
+    setVal("prof-one-liner", p.one_liner);
+    setVal("prof-pricing-model", p.pricing_model);
+    setVal("prof-greeting", p.greeting);
+    setVal(
+      "prof-value-props",
+      Array.isArray(p.value_props) ? p.value_props.join("\n") : ""
+    );
+    setVal(
+      "prof-competitors",
+      Array.isArray(p.competitors) ? p.competitors.join(", ") : ""
+    );
+
+    const saveBtn = el("btn-save-profile");
+    if (saveBtn) saveBtn.disabled = readOnly;
+  }
+
+  async function submitProfileForm(ev) {
+    ev.preventDefault();
+    if (isProfileReadOnly()) {
+      showToast("Ask an owner or manager to edit the product profile.", true);
+      return;
+    }
+
+    const prodName = (el("prof-product-name").value || "").trim();
+    if (!prodName) {
+      showToast("Product name is required.", true);
+      el("prof-product-name").focus();
+      return;
+    }
+
+    const valueProps = (el("prof-value-props").value || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const competitors = (el("prof-competitors").value || "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+    const payload = Object.assign({}, state.settings.fullProfile || {}, {
+      product_name: prodName,
+      crm_label: (el("prof-crm-label").value || "").trim() || "CRM",
+      category: (el("prof-category").value || "").trim(),
+      one_liner: (el("prof-one-liner").value || "").trim(),
+      pricing_model: (el("prof-pricing-model").value || "").trim(),
+      greeting: (el("prof-greeting").value || "").trim(),
+      value_props: valueProps,
+      competitors: competitors,
+    });
+
+    const saveBtn = el("btn-save-profile");
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving…";
+    }
+
+    try {
+      const res = await apiJson("/api/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.settings.fullProfile = (res && res.profile) || payload;
+      state.settings.templateSlug = (res && res.template_slug) || state.settings.templateSlug;
+      state.profile = {
+        product_name: state.settings.fullProfile.product_name || "GroundVoice",
+        crm_label: state.settings.fullProfile.crm_label || "CRM",
+      };
+      applyBrandLabels();
+      populateProfileForm(state.settings.fullProfile, state.settings.templateSlug);
+      renderSettingsTemplates();
+      showToast("Profile saved");
+    } catch (err) {
+      showToast(err.message || "Could not save profile.", true);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = isProfileReadOnly();
+        saveBtn.textContent = "Save changes";
+      }
+    }
+  }
+
+  // --- Google Calendar section ---
+  async function loadGoogleCalendarStatus() {
+    const section = el("settings-section-google");
+    if (!section) return;
+    try {
+      const status = await apiJson("/api/integrations/google/status");
+      state.settings.googleStatus = status;
+      section.classList.remove("hidden");
+      renderGoogleCalendarSection(status);
+    } catch (_err) {
+      state.settings.googleStatus = null;
+      section.classList.add("hidden");
+    }
+  }
+
+  function renderGoogleCalendarSection(status) {
+    const body = el("settings-google-body");
+    if (!body || !status) return;
+
+    if (status.configured === false) {
+      body.innerHTML = `<p class="caption" style="margin:0;">Google Calendar isn't configured on this server.</p>`;
+      return;
+    }
+
+    if (status.connected) {
+      const email = status.email || "Google account";
+      const sub = status.connected_at
+        ? `Connected ${formatShortDate(status.connected_at)}`
+        : "Syncing upcoming meetings";
+      body.innerHTML = `
+        <div class="google-status-row">
+          <div class="google-status-info">
+            <span class="google-status-title">Connected as ${escapeHtml(email)}</span>
+            <span class="caption">${escapeHtml(sub)}</span>
+          </div>
+          <button id="btn-google-disconnect" class="btn btn-secondary btn-sm" type="button">Disconnect</button>
+        </div>
+      `;
+      const discBtn = el("btn-google-disconnect");
+      if (discBtn) {
+        discBtn.addEventListener("click", disconnectGoogleCalendar);
+      }
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="google-status-row">
+        <div class="google-status-info">
+          <span class="google-status-title">Not connected</span>
+          <span class="caption">Connect your calendar to pull upcoming sales calls.</span>
+        </div>
+        <button id="btn-google-connect" class="btn btn-primary btn-sm" type="button">Connect Google Calendar</button>
+      </div>
+    `;
+    const connBtn = el("btn-google-connect");
+    if (connBtn) {
+      connBtn.addEventListener("click", connectGoogleCalendar);
+    }
+  }
+
+  async function connectGoogleCalendar() {
+    const btn = el("btn-google-connect");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Connecting…";
+    }
+    try {
+      const res = await apiJson("/api/integrations/google/connect");
+      if (res && res.auth_url) {
+        window.location.href = res.auth_url;
+        return;
+      }
+      showToast("Google Calendar authorization URL unavailable.", true);
+    } catch (err) {
+      showToast(err.message || "Could not connect Google Calendar.", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Connect Google Calendar";
+      }
+    }
+  }
+
+  async function disconnectGoogleCalendar() {
+    const btn = el("btn-google-disconnect");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Disconnecting…";
+    }
+    try {
+      await apiJson("/api/integrations/google/disconnect", { method: "POST" });
+      showToast("Google Calendar disconnected");
+      await loadGoogleCalendarStatus();
+    } catch (err) {
+      showToast(err.message || "Could not disconnect Google Calendar.", true);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Disconnect";
+      }
+    }
+  }
+
+  // --- Team section ---
+  function setupInviteSection() {
+    const wrap = el("settings-invite-wrap");
+    const roleSelect = el("invite-role-select");
+    const errBox = el("settings-invite-error");
+    const resBox = el("settings-invite-result");
+    if (!wrap) return;
+
+    const canInvite = state.role === "owner" || state.role === "manager";
+    wrap.classList.toggle("hidden", !canInvite);
+    if (errBox) {
+      errBox.classList.add("hidden");
+      errBox.textContent = "";
+    }
+    if (resBox) resBox.classList.add("hidden");
+    if (!canInvite || !roleSelect) return;
+
+    const roles =
+      state.role === "owner"
+        ? [
+            { value: "rep", label: "Rep" },
+            { value: "manager", label: "Manager" },
+            { value: "owner", label: "Owner" },
+          ]
+        : [{ value: "rep", label: "Rep" }];
+
+    roleSelect.innerHTML = roles
+      .map((r) => `<option value="${r.value}">${escapeHtml(r.label)}</option>`)
+      .join("");
+  }
+
+  async function loadSettingsMembers() {
+    const listEl = el("settings-members-list");
+    const countEl = el("settings-members-count");
+    if (!listEl) return;
+    try {
+      const res = await apiJson("/api/workspace/members");
+      const members = (res && res.members) || [];
+      state.settings.members = members;
+      if (countEl) countEl.textContent = String(members.length);
+      if (!members.length) {
+        listEl.innerHTML = `<div class="list-empty">No workspace members found.</div>`;
+        return;
+      }
+      listEl.innerHTML = members
+        .map((m) => {
+          const roleTone =
+            m.role === "owner"
+              ? "pill-accent"
+              : m.role === "manager"
+              ? "pill-warn"
+              : "pill-neutral";
+          const inactiveBadge =
+            m.status && m.status !== "active"
+              ? `<span class="pill pill-danger">${escapeHtml(m.status)}</span>`
+              : "";
+          return `
+            <div class="member-row">
+              <div class="member-info">
+                <div class="member-name">${escapeHtml(m.name || m.email)}</div>
+                <div class="member-email">${escapeHtml(m.email || "")}</div>
+              </div>
+              <div class="member-badges">
+                ${inactiveBadge}
+                <span class="pill ${roleTone}" style="text-transform:capitalize;">${escapeHtml(m.role || "rep")}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    } catch (err) {
+      listEl.innerHTML = `<div class="list-empty">${escapeHtml(err.message || "Could not load team members.")}</div>`;
+    }
+  }
+
+  async function submitInviteForm(ev) {
+    ev.preventDefault();
+    const emailInp = el("invite-email-input");
+    const roleSel = el("invite-role-select");
+    const errBox = el("settings-invite-error");
+    const resBox = el("settings-invite-result");
+    const linkOut = el("invite-link-output");
+    const btn = el("btn-send-invite");
+
+    const email = (emailInp && emailInp.value.trim()) || "";
+    const role = (roleSel && roleSel.value) || "rep";
+    if (!email) {
+      showToast("Enter an email address to invite.", true);
+      if (emailInp) emailInp.focus();
+      return;
+    }
+
+    if (errBox) {
+      errBox.classList.add("hidden");
+      errBox.textContent = "";
+    }
+    if (resBox) resBox.classList.add("hidden");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Creating…";
+    }
+
+    try {
+      const res = await apiJson("/api/workspace/invites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role }),
+      });
+      const relLink = (res && res.invite && res.invite.link) || "";
+      const absUrl = relLink.startsWith("http")
+        ? relLink
+        : `${window.location.origin}${relLink}`;
+      if (linkOut) linkOut.value = absUrl;
+      if (resBox) resBox.classList.remove("hidden");
+      if (emailInp) emailInp.value = "";
+      showToast("Invite link created");
+    } catch (err) {
+      const msg = err.message || "Could not create invite.";
+      if (errBox) {
+        errBox.textContent = msg;
+        errBox.classList.remove("hidden");
+      }
+      showToast(msg, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Create invite";
+      }
+    }
+  }
+
+  async function copyInviteLink() {
+    const out = el("invite-link-output");
+    if (!out || !out.value) return;
+    const text = out.value;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        out.select();
+        document.execCommand("copy");
+      }
+      showToast("Invite link copied");
+    } catch (_err) {
+      out.select();
+      showToast("Select and copy the invite link above.");
+    }
+  }
+
+  // ===========================================================================
+  // FIRST-RUN ONBOARDING WIZARD
+  // ===========================================================================
+  function markOnboardingDone() {
+    try {
+      localStorage.setItem("gv_onboarding_done", "1");
+    } catch (_err) {
+      // ignore storage quota errors
+    }
+  }
+
+  async function maybeOpenOnboarding() {
+    try {
+      if (localStorage.getItem("gv_onboarding_done") === "1") return;
+    } catch (_err) {
+      // continue if localStorage unavailable
+    }
+    try {
+      const customers = await apiJson("/api/customers?q=");
+      if (Array.isArray(customers) && customers.length === 0) {
+        openOnboardingWizard();
+      }
+    } catch (_err) {
+      // do not block app boot on onboarding check failure
+    }
+  }
+
+  async function openOnboardingWizard() {
+    const modal = el("onboarding-modal");
+    if (!modal) return;
+    state.onboarding.open = true;
+    state.onboarding.step = 1;
+    state.onboarding.selectedProfile = null;
+    state.onboarding.selectedSlug = null;
+    setOnboardingStep(1);
+    modal.classList.remove("hidden");
+
+    const readOnly = isProfileReadOnly();
+    const repNote = el("onboarding-rep-note");
+    if (repNote) repNote.classList.toggle("hidden", !readOnly);
+    ["ob-product-name", "ob-category", "ob-one-liner"].forEach((id) => {
+      const node = el(id);
+      if (node) node.disabled = readOnly;
+    });
+
+    try {
+      const [profRes, tplRes] = await Promise.all([
+        apiJson("/api/profile"),
+        apiJson("/api/profile/templates"),
+      ]);
+      const prof = (profRes && profRes.profile) || {};
+      state.onboarding.fullProfile = prof;
+      state.onboarding.selectedSlug = (profRes && profRes.template_slug) || null;
+      state.onboarding.templates = (tplRes && tplRes.templates) || [];
+
+      if (el("ob-product-name")) el("ob-product-name").value = prof.product_name || "";
+      if (el("ob-category")) el("ob-category").value = prof.category || "";
+      if (el("ob-one-liner")) el("ob-one-liner").value = prof.one_liner || "";
+      renderOnboardingTemplateChips();
+    } catch (_err) {
+      // still let the user complete or skip
+    }
+  }
+
+  function renderOnboardingTemplateChips() {
+    const box = el("onboarding-template-chips");
+    if (!box) return;
+    const templates = state.onboarding.templates || [];
+    const readOnly = isProfileReadOnly();
+    if (!templates.length) {
+      box.innerHTML = "";
+      return;
+    }
+
+    box.innerHTML = templates
+      .map((tpl) => {
+        const active = state.onboarding.selectedSlug === tpl.slug;
+        return `<button class="filter-pill ob-tpl-chip ${active ? "active" : ""}" data-slug="${escapeHtml(tpl.slug)}" type="button" ${readOnly ? "disabled" : ""}>${escapeHtml(tpl.name)}</button>`;
+      })
+      .join("");
+
+    box.querySelectorAll(".ob-tpl-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const slug = btn.dataset.slug;
+        const tpl = templates.find((t) => t.slug === slug);
+        if (!tpl || !tpl.profile) return;
+        state.onboarding.selectedSlug = slug;
+        state.onboarding.selectedProfile = tpl.profile;
+        if (el("ob-product-name")) el("ob-product-name").value = tpl.profile.product_name || "";
+        if (el("ob-category")) el("ob-category").value = tpl.profile.category || "";
+        if (el("ob-one-liner")) el("ob-one-liner").value = tpl.profile.one_liner || "";
+        renderOnboardingTemplateChips();
+      });
+    });
+  }
+
+  function setOnboardingStep(step) {
+    state.onboarding.step = step;
+    [1, 2, 3].forEach((n) => {
+      const stepEl = el(`onboarding-step-${n}`);
+      if (stepEl) stepEl.classList.toggle("hidden", n !== step);
+    });
+    document.querySelectorAll("#onboarding-dots .onboarding-dot").forEach((dot) => {
+      const n = Number(dot.dataset.step);
+      dot.classList.toggle("active", n === step);
+      dot.classList.toggle("done", n < step);
+    });
+  }
+
+  function closeOnboardingWizard(markDone) {
+    const modal = el("onboarding-modal");
+    if (modal) modal.classList.add("hidden");
+    state.onboarding.open = false;
+    if (markDone !== false) {
+      markOnboardingDone();
+    }
+  }
+
+  async function submitOnboardingStep1(ev) {
+    ev.preventDefault();
+    if (isProfileReadOnly()) {
+      setOnboardingStep(2);
+      return;
+    }
+
+    const prodName = (el("ob-product-name").value || "").trim();
+    if (!prodName) {
+      showToast("Enter your product name to continue.", true);
+      el("ob-product-name").focus();
+      return;
+    }
+
+    const base = state.onboarding.selectedProfile || state.onboarding.fullProfile || {};
+    const catVal = (el("ob-category").value || "").trim() || base.category || "B2B sales";
+    const payload = Object.assign({}, base, {
+      product_name: prodName,
+      category: catVal,
+      one_liner: (el("ob-one-liner").value || "").trim(),
+    });
+
+    const btn = el("btn-ob-step1-next");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Saving…";
+    }
+    try {
+      const res = await apiJson("/api/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const saved = (res && res.profile) || payload;
+      state.onboarding.fullProfile = saved;
+      state.profile = {
+        product_name: saved.product_name || "GroundVoice",
+        crm_label: saved.crm_label || "CRM",
+      };
+      applyBrandLabels();
+      setOnboardingStep(2);
+      const nameInp = el("ob-prospect-name");
+      if (nameInp) nameInp.focus();
+    } catch (err) {
+      showToast(err.message || "Could not save product profile.", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Continue";
+      }
+    }
+  }
+
+  async function submitOnboardingStep2(ev) {
+    ev.preventDefault();
+    const name = (el("ob-prospect-name").value || "").trim();
+    const company = (el("ob-prospect-company").value || "").trim();
+    const phone = (el("ob-prospect-phone").value || "").trim() || null;
+
+    if (!name || !company) {
+      showToast("Enter both contact name and company, or click Skip.", true);
+      if (!name) el("ob-prospect-name").focus();
+      else el("ob-prospect-company").focus();
+      return;
+    }
+
+    const btn = el("btn-ob-step2-next");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Adding…";
+    }
+    try {
+      await apiJson("/api/prospects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          company,
+          phone,
+          rep: currentRepName(),
+        }),
+      });
+      showToast(`Added ${company} to ${crmLabel()}`);
+      loadDashboard();
+      loadCrmOverview();
+      runCoachCustomerSearch("");
+      loadDealsAndStats();
+      setOnboardingStep(3);
+    } catch (err) {
+      showToast(err.message || "Could not add prospect.", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Continue";
+      }
+    }
+  }
+
+  // ===========================================================================
   // INIT
   // ===========================================================================
   async function init() {
     const me = await loadMe();
     if (!me) return;
+
+    handleCalendarCallbackParams();
 
     // Brand link -> Home command center
     el("brand-link").addEventListener("click", (ev) => {
@@ -5598,6 +6523,52 @@
       ev.stopPropagation();
       toggleRepPopover();
     });
+
+    const openSettingsBtn = el("btn-open-settings");
+    if (openSettingsBtn) {
+      openSettingsBtn.addEventListener("click", openSettingsSheet);
+    }
+
+    const closeSettingsBtn = el("btn-settings-close");
+    if (closeSettingsBtn) {
+      closeSettingsBtn.addEventListener("click", closeSettingsSheet);
+    }
+
+    const profileForm = el("settings-profile-form");
+    if (profileForm) {
+      profileForm.addEventListener("submit", submitProfileForm);
+    }
+
+    const inviteForm = el("settings-invite-form");
+    if (inviteForm) {
+      inviteForm.addEventListener("submit", submitInviteForm);
+    }
+
+    const copyInviteBtn = el("btn-copy-invite");
+    if (copyInviteBtn) {
+      copyInviteBtn.addEventListener("click", copyInviteLink);
+    }
+
+    // Onboarding wizard events
+    const obSkipTour = el("btn-onboarding-skip-tour");
+    if (obSkipTour) obSkipTour.addEventListener("click", () => closeOnboardingWizard(true));
+    const obClose = el("btn-onboarding-close");
+    if (obClose) obClose.addEventListener("click", () => closeOnboardingWizard(true));
+    const obStep1Form = el("onboarding-step1-form");
+    if (obStep1Form) obStep1Form.addEventListener("submit", submitOnboardingStep1);
+    const obStep2Form = el("onboarding-step2-form");
+    if (obStep2Form) obStep2Form.addEventListener("submit", submitOnboardingStep2);
+    const obStep2Skip = el("btn-ob-step2-skip");
+    if (obStep2Skip) obStep2Skip.addEventListener("click", () => setOnboardingStep(3));
+    const obOpenCoach = el("btn-ob-open-coach");
+    if (obOpenCoach) {
+      obOpenCoach.addEventListener("click", () => {
+        closeOnboardingWizard(true);
+        const navCoach = el("nav-coach");
+        if (navCoach) navCoach.click();
+        else switchScreen("coach");
+      });
+    }
 
     const signOutBtn = el("btn-sign-out");
     if (signOutBtn) {
@@ -5620,7 +6591,11 @@
         const schedBackdrop = el("schedule-sheet-backdrop");
         const mtgBackdrop = el("meeting-modal-backdrop");
         const prospBackdrop = el("prospect-modal-backdrop");
-        if (mtgBackdrop && !mtgBackdrop.classList.contains("hidden")) {
+        if (state.onboarding.open) {
+          closeOnboardingWizard(true);
+        } else if (state.settings.open) {
+          closeSettingsSheet();
+        } else if (mtgBackdrop && !mtgBackdrop.classList.contains("hidden")) {
           closeMeetingModal();
         } else if (prospBackdrop && !prospBackdrop.classList.contains("hidden")) {
           closeProspectModal();
@@ -5746,6 +6721,7 @@
     loadCrmOverview();
     runCoachCustomerSearch("");
     loadCoachRecentSessions();
+    maybeOpenOnboarding();
   }
 
   document.addEventListener("DOMContentLoaded", init);
