@@ -142,6 +142,24 @@ CREATE TABLE IF NOT EXISTS coach_messages (
     payload TEXT,
     created_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS product_profiles (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    template_slug TEXT,
+    product_name TEXT NOT NULL,
+    crm_label TEXT NOT NULL,
+    category TEXT NOT NULL,
+    one_liner TEXT NOT NULL DEFAULT '',
+    pricing_model TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT 'INR',
+    greeting TEXT NOT NULL DEFAULT '',
+    default_deal_title_tpl TEXT NOT NULL DEFAULT '{company} — {product_name} Plan',
+    value_props TEXT NOT NULL DEFAULT '[]',
+    competitors TEXT NOT NULL DEFAULT '[]',
+    proof_points TEXT NOT NULL DEFAULT '[]',
+    discovery_questions TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT
+);
 """
 
 
@@ -179,11 +197,39 @@ def _ensure_column(conn: sqlite3.Connection, table: str, name: str, ddl: str) ->
 
 
 def init_db(db_path: Path | None = None) -> None:
+    import json
+    from app.profile import DEFAULT_PROFILE, DEFAULT_TEMPLATE_SLUG
+
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
         _ensure_column(conn, "coach_sessions", "asked_slots", "TEXT")
         _ensure_column(conn, "coach_sessions", "last_asked_slot", "TEXT")
         _ensure_column(conn, "coach_sessions", "synced_state", "TEXT")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO product_profiles (
+                id, template_slug, product_name, crm_label, category, one_liner,
+                pricing_model, currency, greeting, default_deal_title_tpl,
+                value_props, competitors, proof_points, discovery_questions, updated_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                DEFAULT_TEMPLATE_SLUG,
+                DEFAULT_PROFILE["product_name"],
+                DEFAULT_PROFILE["crm_label"],
+                DEFAULT_PROFILE["category"],
+                DEFAULT_PROFILE["one_liner"],
+                DEFAULT_PROFILE["pricing_model"],
+                DEFAULT_PROFILE["currency"],
+                DEFAULT_PROFILE["greeting"],
+                DEFAULT_PROFILE["default_deal_title_tpl"],
+                json.dumps(DEFAULT_PROFILE["value_props"], ensure_ascii=False),
+                json.dumps(DEFAULT_PROFILE["competitors"], ensure_ascii=False),
+                json.dumps(DEFAULT_PROFILE["proof_points"], ensure_ascii=False),
+                json.dumps(DEFAULT_PROFILE["discovery_questions"], ensure_ascii=False),
+                now_iso(),
+            ),
+        )
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

@@ -1,4 +1,4 @@
-"""Conversational sales coach engine for GroundVoice (Mera.work / mera.work)."""
+"""Conversational sales coach engine for GroundVoice."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from app import crm, enrich as enrich_mod, llm, planner, predict
+from app import crm, enrich as enrich_mod, llm, planner, predict, profile as profile_mod
 from app.config import STAGES, get_fallback_api_key
 from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
 from app.llm import clean_transcript
@@ -405,8 +405,11 @@ def get_proof_points(
     exclude_customer_id: int | None = None,
     limit: int = 3,
 ) -> list[dict[str, Any]]:
-    """Find 1-3 peer customers using Mera.work (preferring same industry, won/advanced stages)."""
+    """Find 1-3 peer customers using the active product (preferring same industry, won/advanced stages)."""
     norm_ind = _normalize_db_industry(industry) or ""
+    prof = profile_mod.get_profile()
+    product_name = prof["product_name"]
+    currency = prof.get("currency") or "INR"
 
     with get_conn() as conn:
         rows = rows_to_dicts(
@@ -487,13 +490,13 @@ def get_proof_points(
 
         parts: list[str] = []
         if stage == "won" or item.get("won") == 1:
-            parts.append("closed on Mera.work")
+            parts.append(f"closed on {product_name}")
             parts.append(f"went live in {touches} {'touch' if touches == 1 else 'touches'}")
         else:
-            parts.append(f"in {stage} on Mera.work")
+            parts.append(f"in {stage} on {product_name}")
             parts.append(f"advanced in {touches} {'touch' if touches == 1 else 'touches'}")
         if amount > 0:
-            parts.append(f"annual plan at INR {amount:,}")
+            parts.append(f"annual plan at {currency} {amount:,}")
         if signals:
             parts.append(str(signals[0]))
 
@@ -507,6 +510,23 @@ def get_proof_points(
                 "benefit": "; ".join(parts),
             }
         )
+
+    if not proofs and prof.get("proof_points"):
+        for pp in (prof.get("proof_points") or [])[:limit]:
+            ind_label = str(pp.get("industry") or norm_ind or "b2b")
+            headline = str(pp.get("headline") or "").strip()
+            metric = str(pp.get("metric") or "").strip()
+            benefit = f"{headline}; {metric}" if metric else headline
+            proofs.append(
+                {
+                    "company": f"{ind_label.replace('_', ' ').title()} peer",
+                    "name": "",
+                    "industry": ind_label,
+                    "stage": "won",
+                    "amount": 0,
+                    "benefit": benefit or f"closed on {product_name}",
+                }
+            )
     return proofs
 
 
@@ -544,6 +564,10 @@ def _pick_next_question(
 ) -> tuple[str | None, str | None]:
     """Return (missing_slot_key, question_text) in strict priority order, skipping >=2-ask slots."""
     asked = asked_slots or {}
+    prof = profile_mod.get_profile()
+    product_name = prof["product_name"]
+    currency = prof.get("currency") or "INR"
+    dq = prof.get("discovery_questions") or {}
 
     def _ask_count(key: str) -> int:
         try:
@@ -551,81 +575,97 @@ def _pick_next_question(
         except (ValueError, TypeError):
             return 0
 
-    if not customer and _ask_count("customer") < 2:
-        q = (
-            "Which customer or company are you preparing to call?"
-            if _ask_count("customer") == 0
-            else "Which company is this contact with?"
-        )
-        return ("customer", q)
-
     cust_name = (customer or {}).get("name") or "the contact"
     company = (customer or {}).get("company") or "the account"
     amount = slots.get("amount") or (deal.get("amount") if deal else None)
-    amt_str = f"INR {int(amount):,}" if amount else "this rollout"
+    amt_str = f"{currency} {int(amount):,}" if amount else "this rollout"
+
+    def _render_slot_q(slot: str, default_a0: str, default_a1: str) -> str:
+        if _ask_count(slot) == 0:
+            tpl = dq.get(slot)
+            if isinstance(tpl, str) and tpl.strip():
+                return profile_mod.render_template_str(
+                    tpl.strip(),
+                    company=company,
+                    customer=cust_name,
+                    product=product_name,
+                    product_name=product_name,
+                    amount=amt_str,
+                    currency=currency,
+                )
+            return default_a0
+        return default_a1
+
+    if not customer and _ask_count("customer") < 2:
+        q = _render_slot_q(
+            "customer",
+            "Which customer or company are you preparing to call?",
+            "Which company is this contact with?",
+        )
+        return ("customer", q)
 
     if slots.get("decision_maker") is None and _ask_count("decision_maker") < 2:
-        q = (
-            f"Has {cust_name} confirmed who signs off on {amt_str} at {company}?"
-            if _ask_count("decision_maker") == 0
-            else f"Who makes the final purchase decision at {company}?"
+        q = _render_slot_q(
+            "decision_maker",
+            f"Has {cust_name} confirmed who signs off on {amt_str} at {company}?",
+            f"Who makes the final purchase decision at {company}?",
         )
         return ("decision_maker", q)
 
     if not slots.get("budget") and not slots.get("amount") and _ask_count("budget") < 2:
-        q = (
-            f"What annual INR budget has {company} set aside for Mera.work?"
-            if _ask_count("budget") == 0
-            else f"Did {cust_name} share a ballpark budget range for {company}?"
+        q = _render_slot_q(
+            "budget",
+            f"What {currency} budget has {company} set aside for {product_name}?",
+            f"Did {cust_name} share a ballpark budget range for {company}?",
         )
         return ("budget", q)
 
     if slots.get("budget") and not slots.get("amount") and _ask_count("amount") < 2:
-        q = (
-            f"What's the total monthly amount {company} is expecting to spend?"
-            if _ask_count("amount") == 0
-            else f"Roughly what total deal value does that work out to for {company}?"
+        q = _render_slot_q(
+            "amount",
+            f"What's the total monthly amount {company} is expecting to spend?",
+            f"Roughly what total deal value does that work out to for {company}?",
         )
         return ("amount", q)
 
     has_known_employees = bool(slots.get("employees") or (customer and customer.get("employees")))
     if not has_known_employees and _ask_count("employees") < 2:
-        q = (
-            f"How many employees at {company} will be covered on Mera.work?"
-            if _ask_count("employees") == 0
-            else f"What team size is {cust_name} planning to roll out?"
+        q = _render_slot_q(
+            "employees",
+            f"What team size or scale at {company} will be covered by {product_name}?",
+            f"What team size is {cust_name} planning to roll out?",
         )
         return ("employees", q)
 
     if not slots.get("timeline") and _ask_count("timeline") < 2:
-        q = (
-            f"When does {cust_name} need Mera.work live at {company}?"
-            if _ask_count("timeline") == 0
-            else f"What go-live timeline is {company} aiming for?"
+        q = _render_slot_q(
+            "timeline",
+            f"When does {cust_name} need {product_name} live at {company}?",
+            f"What go-live timeline is {company} aiming for?",
         )
         return ("timeline", q)
 
     if not slots.get("competitor") and _ask_count("competitor") < 2:
-        q = (
-            f"Is {company} evaluating any competitor alongside Mera.work?"
-            if _ask_count("competitor") == 0
-            else f"Are any other tracking tools in the running at {company}?"
+        q = _render_slot_q(
+            "competitor",
+            f"Is {company} evaluating any competitor alongside {product_name}?",
+            f"Are any other options in the running alongside {product_name} at {company}?",
         )
         return ("competitor", q)
 
     if not slots.get("pain") and _ask_count("pain") < 2:
-        q = (
-            f"What is the biggest team tracking bottleneck {company} wants to fix first?"
-            if _ask_count("pain") == 0
-            else f"What main monitoring need pushed {cust_name} to look at Mera.work?"
+        q = _render_slot_q(
+            "pain",
+            f"What is the biggest challenge {company} wants to solve with {product_name}?",
+            f"What main need pushed {cust_name} to look at {product_name}?",
         )
         return ("pain", q)
 
     if not slots.get("next_step") and _ask_count("next_step") < 2:
-        q = (
-            f"What concrete next step will move {company} forward after your call?"
-            if _ask_count("next_step") == 0
-            else f"What follow-up call or action did you lock in with {cust_name}?"
+        q = _render_slot_q(
+            "next_step",
+            f"What concrete next step will move {company} forward after your call?",
+            f"What follow-up call or action did you lock in with {cust_name}?",
         )
         return ("next_step", q)
 
@@ -725,7 +765,21 @@ def _build_coach_prompt(
     asked_q_list = list(asked_questions or [])
     all_slots_filled = suggested_next_question is None
 
-    return f"""You are GroundVoice, a conversational B2B sales coach for Indian sales reps selling Mera.work (mera.work), an employee monitoring solution (attendance tracking, screen/activity monitoring, timesheets, and workforce productivity reporting for teams).
+    prof = profile_mod.get_profile()
+    product_name = prof["product_name"]
+    category = prof["category"]
+    one_liner = prof.get("one_liner") or ""
+    pricing_model = prof.get("pricing_model") or ""
+    value_props = prof.get("value_props") or []
+    product_desc = f"{product_name} ({category})"
+    if one_liner:
+        product_desc += f" — {one_liner}"
+    if pricing_model:
+        product_desc += f". Pricing: {pricing_model}"
+    if value_props:
+        product_desc += f". Key value props: {'; '.join(value_props[:5])}"
+
+    return f"""You are GroundVoice, a conversational B2B sales coach for Indian sales reps selling {product_desc}.
 
 CUSTOMER: {cust_name}
 COMPANY: {company}
@@ -1393,6 +1447,9 @@ def _insert_prospect_account(
         (name, company, db_ind, emp_val, role_title, rep or "Priya", ts),
     )
     cid = int(cur_c.lastrowid)
+    prof = profile_mod.get_profile()
+    deal_title = profile_mod.format_deal_title(company, prof)
+    deal_currency = prof.get("currency") or "INR"
     cur_d = conn.execute(
         """
         INSERT INTO deals (
@@ -1400,9 +1457,9 @@ def _insert_prospect_account(
             competitor, source, touches, reply_latency_hours,
             decision_maker, won, closed_at, created_at,
             next_step, last_note
-        ) VALUES (?, ?, ?, ?, 'INR', ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
         """,
-        (cid, f"{company} — Mera.work Plan", stage_val, amt_val, comp_val, dm_val, ts, next_val, note_snippet[:240]),
+        (cid, deal_title, stage_val, amt_val, deal_currency, comp_val, dm_val, ts, next_val, note_snippet[:240]),
     )
     did = int(cur_d.lastrowid)
     predict.score(did, persist=True, conn=conn)
@@ -2063,7 +2120,8 @@ def reply(session_id: str, message: str) -> dict[str, Any]:
     if cust is not None and _SYNC_INTENT_RE.search(clean_msg):
         sync_res = sync_to_crm(session_id)
         written_summary = "; ".join(sync_res.get("written") or ["Saved to CRM"])
-        confirm_reply = f"Done — synced to MeraCRM: {written_summary}."
+        crm_label = profile_mod.get_profile()["crm_label"]
+        confirm_reply = f"Done — synced to {crm_label}: {written_summary}."
         with get_conn() as conn:
             conn.execute(
                 "UPDATE coach_messages SET content = ? WHERE id = (SELECT MAX(id) FROM coach_messages WHERE session_id = ? AND role = 'coach')",
@@ -3072,6 +3130,12 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                 if (slots.get("competitor") and str(slots.get("competitor")).lower() != "none")
                 else None
             )
+            prof = profile_mod.get_profile()
+            deal_title = profile_mod.format_deal_title(
+                cust.get("company") or cust.get("name") or "Account",
+                prof,
+            )
+            deal_currency = prof.get("currency") or "INR"
             cur_d = conn.execute(
                 """
                 INSERT INTO deals (
@@ -3079,13 +3143,14 @@ def sync_to_crm(session_id: str) -> dict[str, Any]:
                     competitor, source, touches, reply_latency_hours,
                     decision_maker, won, closed_at, created_at,
                     next_step, last_note
-                ) VALUES (?, ?, ?, ?, 'INR', ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, 'voice_agent', 1, 8.0, ?, NULL, NULL, ?, ?, ?)
                 """,
                 (
                     int(customer_id),
-                    f"{cust.get('company') or cust.get('name')} — Mera.work Plan",
+                    deal_title,
                     new_stage,
                     new_amount,
+                    deal_currency,
                     new_comp,
                     new_dm,
                     ts,

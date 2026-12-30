@@ -15,11 +15,13 @@ import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
-from app import coach, crm, live_stt, llm, planner, predict, prep, stt, tts
+from app import coach, crm, live_stt, llm, planner, predict, prep, profile, stt, tts
 from app.config import BASE_DIR, detect_engines, get_db_path, get_port
 from app.db import get_conn, init_db, row_to_dict
 from app.models import (
+    ApplyTemplateRequest,
     CoachReplyRequest,
     CoachScheduleRequest,
     CoachStartRequest,
@@ -28,6 +30,7 @@ from app.models import (
     CreateProspectRequest,
     NoteRequest,
     PrepBrief,
+    ProductProfileUpdate,
     TTSRequest,
     UpdateActivityRequest,
 )
@@ -103,6 +106,56 @@ def health() -> dict[str, Any]:
         "ok": True,
         "engines": detect_engines(),
         "model_loaded": predict.is_model_loaded(),
+    }
+
+
+@app.get("/api/profile")
+def get_product_profile() -> dict[str, Any]:
+    meta = profile.get_profile_meta()
+    return {
+        "profile": meta["profile"],
+        "template_slug": meta["template_slug"],
+    }
+
+
+@app.put("/api/profile")
+def update_product_profile(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    try:
+        parsed = ProductProfileUpdate.model_validate(payload)
+        updates = parsed.model_dump(exclude_unset=True)
+        saved = profile.save_profile(updates)
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    meta = profile.get_profile_meta()
+    return {
+        "profile": saved,
+        "template_slug": meta["template_slug"],
+    }
+
+
+@app.get("/api/profile/templates")
+def get_profile_templates() -> dict[str, Any]:
+    return {"templates": profile.list_templates()}
+
+
+@app.post("/api/profile/apply-template")
+def apply_profile_template(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    try:
+        parsed = ApplyTemplateRequest.model_validate(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    slug = parsed.slug.strip()
+    if not slug:
+        raise HTTPException(status_code=400, detail="Template slug is required.")
+    try:
+        saved = profile.apply_template(slug)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "profile": saved,
+        "template_slug": slug,
     }
 
 
@@ -237,8 +290,19 @@ def plan_prep(plan_id: str) -> dict[str, Any]:
 
     cust = (payload.get("customer") or {}).get("match") or (payload.get("customer") or {}).get("extracted") or {}
     deal = payload.get("deal") or {}
-    prompt = f"""Prepare a concise B2B call prep brief for selling Mera.work (employee monitoring: attendance, timesheets, activity tracking) to a new prospect.
+    prof = profile.get_profile()
+    product_name = prof["product_name"]
+    category = prof["category"]
+    pricing_model = prof.get("pricing_model") or "Standard B2B plan"
+    value_props = "; ".join(prof.get("value_props") or []) or "N/A"
+    known_comps = ", ".join(prof.get("competitors") or []) or "None listed"
+    prompt = f"""Prepare a concise B2B call prep brief for selling {product_name} ({category}) to a new prospect.
 
+PRODUCT: {product_name}
+CATEGORY: {category}
+PRICING_MODEL: {pricing_model}
+VALUE_PROPS: {value_props}
+KNOWN_COMPETITORS: {known_comps}
 CUSTOMER: {cust.get('name') or 'Prospect'}
 COMPANY: {cust.get('company') or 'Prospect Account'}
 INDUSTRY: B2B operations

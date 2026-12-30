@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from app import enrich as enrich_mod
-from app import llm, predict
+from app import llm, predict, profile as profile_mod
 from app.config import STAGES
 from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
 from app.models import (
@@ -184,7 +184,11 @@ def match_customer_records(
 def _build_extraction_prompt(transcript: str, today: datetime) -> str:
     today_iso = today.date().isoformat()
     weekday_name = today.strftime("%A")
-    return f"""Extract a structured CRM update plan from this Indian sales rep voice note (Mera.work employee monitoring deals).
+    prof = profile_mod.get_profile()
+    product_name = prof["product_name"]
+    category = prof["category"]
+    currency = prof.get("currency") or "INR"
+    return f"""Extract a structured CRM update plan from this Indian sales rep voice note ({product_name} — {category}; currency: {currency}).
 
 TODAY_DATE: {today_iso} ({weekday_name})
 

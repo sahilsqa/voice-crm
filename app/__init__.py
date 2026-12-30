@@ -1,1 +1,1 @@
-"""GroundVoice — voice-first CRM copilot for sales reps (Mera.work, employee monitoring)."""
+"""GroundVoice — voice-first CRM copilot for B2B field sales reps."""

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app import enrich as enrich_mod
-from app import llm, predict, prep
+from app import llm, predict, prep, profile as profile_mod
 from app.config import STAGES
 from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
 
@@ -203,7 +203,9 @@ def apply_plan(
             stage_after = target_stage
             new_amount = int(deal_block["amount"]) if deal_block.get("amount") is not None else 0
             comp_label = (cust_row or {}).get("company") or (cust_row or {}).get("name") or "Account"
-            new_title = deal_block.get("product") or f"{comp_label} Plan"
+            prof = profile_mod.get_profile()
+            new_title = deal_block.get("product") or profile_mod.format_deal_title(comp_label, prof)
+            deal_currency = prof.get("currency") or "INR"
             new_dm = 1 if signals.get("decision_maker") else 0
             cur = conn.execute(
                 """
@@ -212,13 +214,14 @@ def apply_plan(
                     competitor, source, touches, reply_latency_hours,
                     decision_maker, won, closed_at, created_at,
                     next_step, last_note
-                ) VALUES (?, ?, ?, ?, 'INR', ?, 'voice_note', 1, 8.0, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, 'voice_note', 1, 8.0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_cid,
                     new_title,
                     stage_after,
                     new_amount,
+                    deal_currency,
                     deal_block.get("competitor"),
                     new_dm,
                     won_val,
@@ -522,7 +525,9 @@ def create_prospect(
     ts = now_iso()
     clean_rep = (rep or "Priya").strip() or "Priya"
     clean_notes = (notes or "").strip() or None
-    deal_name = (deal_title or "").strip() or f"{clean_company} — Mera.work Plan"
+    prof = profile_mod.get_profile()
+    deal_name = (deal_title or "").strip() or profile_mod.format_deal_title(clean_company, prof)
+    deal_currency = prof.get("currency") or "INR"
     deal_amount = max(0, int(amount or 0))
     won_val = 1 if target_stage == "won" else (0 if target_stage == "lost" else None)
     closed_at = ts if won_val is not None else None
@@ -557,13 +562,14 @@ def create_prospect(
                 competitor, source, touches, reply_latency_hours,
                 decision_maker, won, closed_at, created_at,
                 next_step, last_note
-            ) VALUES (?, ?, ?, ?, 'INR', NULL, 'manual_prospect', 1, 10.0, 1, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, NULL, 'manual_prospect', 1, 10.0, 1, ?, ?, ?, ?, ?)
             """,
             (
                 customer_id,
                 deal_name,
                 target_stage,
                 deal_amount,
+                deal_currency,
                 won_val,
                 closed_at,
                 ts,
@@ -687,6 +693,7 @@ def create_meeting(
                 resolved_did = int(existing_deal["id"])
             else:
                 comp_label = (cust_row or {}).get("company") or (cust_row or {}).get("name") or "Account"
+                prof = profile_mod.get_profile()
                 cur_d = conn.execute(
                     """
                     INSERT INTO deals (
@@ -694,9 +701,16 @@ def create_meeting(
                         competitor, source, touches, reply_latency_hours,
                         decision_maker, won, closed_at, created_at,
                         next_step, last_note
-                    ) VALUES (?, ?, 'qualified', 15000, 'INR', NULL, 'manual_meeting', 1, 8.0, 1, NULL, NULL, ?, ?, ?)
+                    ) VALUES (?, ?, 'qualified', 15000, ?, NULL, 'manual_meeting', 1, 8.0, 1, NULL, NULL, ?, ?, ?)
                     """,
-                    (resolved_cid, f"{comp_label} Plan", ts, clean_title, clean_notes or clean_title),
+                    (
+                        resolved_cid,
+                        profile_mod.format_deal_title(comp_label, prof),
+                        prof.get("currency") or "INR",
+                        ts,
+                        clean_title,
+                        clean_notes or clean_title,
+                    ),
                 )
                 resolved_did = int(cur_d.lastrowid)
                 predict.score(resolved_did, persist=True, conn=conn)
@@ -940,6 +954,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                 )
 
         # 2. Meetings due today -> prep with AI Agent
+        active_product_name = profile_mod.get_profile()["product_name"]
         for m in week_meetings:
             if m["status"] == "due_today":
                 who = m.get("customer_name") or m.get("company") or m["title"]
@@ -953,7 +968,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                         "kind": "prep_meeting",
                         "badge": f"Today · {time_str}",
                         "title": f"Prep before meeting {who}" + (f" ({comp})" if comp and comp != who else ""),
-                        "detail": f"Review deal gaps, Mera.work peer proof, and objection counters for \"{m['title']}\".",
+                        "detail": f"Review deal gaps, {active_product_name} peer proof, and objection counters for \"{m['title']}\".",
                         "cta_label": "Prep with AI",
                         "action": {
                             "type": "coach",
@@ -1038,7 +1053,7 @@ def get_dashboard(rep: str | None = None) -> dict[str, Any]:
                 }
             )
 
-        # Recent captures pulse (unified count matches MeraCRM -> AI Captures)
+        # Recent captures pulse (unified count matches CRM -> AI Captures)
         all_captures = _build_voice_captures(conn)
         recent_captures = all_captures[:4]
 
@@ -1345,7 +1360,7 @@ def get_crm_overview() -> dict[str, Any]:
     done_tasks = sum(1 for a in activities if a.get("status") == "done")
 
     return {
-        "crm_name": "MeraCRM (Sample Live CRM)",
+        "crm_name": profile_mod.get_profile()["crm_label"],
         "summary": {
             "customers": len(customers_enriched),
             "deals": len(deals_enriched),

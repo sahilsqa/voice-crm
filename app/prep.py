@@ -5,19 +5,20 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app import llm
+from app import llm, profile as profile_mod
 from app.db import get_conn, now_iso, row_to_dict, rows_to_dicts
 from app.models import PrepBrief
 
 
-def _snapshot_key(deal: dict[str, Any]) -> str:
+def _snapshot_key(deal: dict[str, Any], profile_updated_at: str | None = None) -> str:
     return (
         f"{deal.get('stage')}|{deal.get('amount')}|{deal.get('competitor')}|"
-        f"{deal.get('touches')}|{deal.get('last_note')}"
+        f"{deal.get('touches')}|{deal.get('last_note')}|{profile_updated_at or ''}"
     )
 
 
 def get_cached_prep(deal_id: int) -> dict[str, Any] | None:
+    prof_meta = profile_mod.get_profile_meta()
     with get_conn() as conn:
         deal = row_to_dict(conn.execute("SELECT * FROM deals WHERE id = ?", (deal_id,)).fetchone())
         if not deal:
@@ -28,7 +29,7 @@ def get_cached_prep(deal_id: int) -> dict[str, Any] | None:
                 (deal_id,),
             ).fetchone()
         )
-        if not row or row.get("deal_snapshot") != _snapshot_key(deal):
+        if not row or row.get("deal_snapshot") != _snapshot_key(deal, prof_meta.get("updated_at")):
             return None
         try:
             brief = json.loads(row["payload"])
@@ -76,8 +77,22 @@ def call_prep(deal_id: int, force_refresh: bool = False) -> dict[str, Any]:
     notes_summary = " | ".join(n["body"] for n in recent_notes) if recent_notes else (deal.get("last_note") or "Initial outreach")
     tasks_summary = ", ".join(f"{t['title']} ({t.get('due_date') or 'no date'})" for t in open_tasks) or "None"
 
-    prompt = f"""Prepare a concise B2B call prep brief for selling Mera.work (employee monitoring: attendance, timesheets, activity tracking) to the next customer.
+    prof_meta = profile_mod.get_profile_meta()
+    prof = prof_meta["profile"]
+    product_name = prof["product_name"]
+    category = prof["category"]
+    pricing_model = prof.get("pricing_model") or "Standard B2B plan"
+    currency = prof.get("currency") or "INR"
+    value_props = "; ".join(prof.get("value_props") or []) or "N/A"
+    known_comps = ", ".join(prof.get("competitors") or []) or "None listed"
 
+    prompt = f"""Prepare a concise B2B call prep brief for selling {product_name} ({category}) to the next customer.
+
+PRODUCT: {product_name}
+CATEGORY: {category}
+PRICING_MODEL: {pricing_model}
+VALUE_PROPS: {value_props}
+KNOWN_COMPETITORS: {known_comps}
 CUSTOMER: {cust_name} ({title})
 COMPANY: {company}
 INDUSTRY: {industry} ({employees} staff)
@@ -90,7 +105,7 @@ OPEN_TASKS: {tasks_summary}
 
 Requirements:
 - `questions`: array of EXACTLY 3 sharp discovery/closing questions specific to this deal and stage.
-- `offer`: 1-2 sentences positioning the commercial offer in INR.
+- `offer`: 1-2 sentences positioning the commercial offer in {currency}.
 - `likely_objection`: the single likeliest objection (mentioning competitor if active) and a 1-sentence counter.
 - `opening_line`: natural, warm 1-sentence call opener referencing recent context.
 - `checklist`: 3-4 short pre-call action items.
@@ -114,7 +129,7 @@ Requirements:
             INSERT INTO prep_briefs (deal_id, engine, payload, deal_snapshot, created_at)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (deal_id, engine, json.dumps(result), _snapshot_key(deal), now_iso()),
+            (deal_id, engine, json.dumps(result), _snapshot_key(deal, prof_meta.get("updated_at")), now_iso()),
         )
 
     return result

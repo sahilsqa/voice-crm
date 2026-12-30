@@ -17,6 +17,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel
 
+from app import profile as profile_mod
 from app.config import (
     STAGES,
     get_fallback_api_key,
@@ -88,8 +89,11 @@ def _build_openai_chat_payload(
     stream: bool = False,
 ) -> dict[str, Any]:
     json_schema = _schema_to_json(schema)
+    prof = profile_mod.get_profile()
+    product_name = prof["product_name"]
+    category = prof["category"]
     system_msg = (
-        "You are a precise JSON extraction engine for an Indian B2B sales CRM (Mera.work, an employee monitoring solution). "
+        f"You are a precise JSON extraction engine for an Indian B2B sales CRM ({product_name}, {category}). "
         "Return ONLY valid JSON conforming strictly to this JSON schema:\n"
         + json.dumps(json_schema)
     )
@@ -341,11 +345,8 @@ def _local_extract_plan(prompt: str) -> dict[str, Any]:
 
     # 4. Competitor
     competitor: str | None = None
-    comp_patterns = [
-        r"(?:talking\s+to|evaluating|speaking\s+with|comparing\s+with|looking\s+at|using|mentioned)\s+(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Tally|Time\s*Champ|Time\s*Doctor|DeskTime|Hubstaff|ActivTrak|We360(?:\.ai)?|EmpMonitor|Teramind|Insightful)",
-        r"\b(Competitor\s+[A-Z0-9]+|Zoho\s+CRM|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|Time\s*Champ|Time\s*Doctor|DeskTime|Hubstaff|ActivTrak)\b",
-    ]
-    for cp in comp_patterns:
+    prof = profile_mod.get_profile()
+    for cp in _build_plan_competitor_patterns(prof):
         cm = re.search(cp, transcript, re.IGNORECASE)
         if cm:
             competitor = cm.group(1).strip()
@@ -494,42 +495,48 @@ def _local_extract_prep(prompt: str) -> dict[str, Any]:
     stage = _grab("STAGE", "proposal")
     amount_raw = _grab("AMOUNT", "15000")
     competitor = _grab("COMPETITOR", "none")
-    industry = _grab("INDUSTRY", "B2B operations")
+
+    prof = profile_mod.get_profile()
+    product_name = prof["product_name"]
+    currency = prof.get("currency") or "INR"
+    value_props = prof.get("value_props") or []
+    primary_vp = value_props[0] if value_props else (prof.get("one_liner") or f"{product_name}'s core workflow")
+    secondary_vp = value_props[1] if len(value_props) > 1 else primary_vp
 
     has_comp = competitor.lower() not in ("", "none", "null", "n/a")
     comp_clause = (
-        f"Compared against {competitor}, emphasize Mera.work's automatic attendance, timesheet and activity tracking with zero manual reporting for managers."
+        f"Compared against {competitor}, emphasize {product_name}: {primary_vp}."
         if has_comp
-        else "Highlight Mera.work's automatic attendance and productivity reporting — no manual registers, no missed time tracking."
+        else f"Highlight {product_name}: {primary_vp}."
     )
 
     return {
         "questions": [
-            f"When {company}'s reps finish client visits today, where do deal updates get lost before reaching billing or leadership?",
+            f"Where does {company}'s current workflow lose the most time before leadership gets clear visibility?",
             (
-                f"Alongside {competitor}, what single workflow must work effortlessly on mobile for your partner to sign off this week?"
+                f"Alongside {competitor}, what single requirement must {product_name} nail for {company} to sign off this week?"
                 if has_comp
-                else "Who else signs off on the annual rollout so we can align onboarding dates on this call?"
+                else f"Who else signs off on the {product_name} rollout so we can align onboarding dates on this call?"
             ),
-            f"If we lock the INR {amount_raw} tier for your active ground team, can we start a live 7-day field pilot this Monday?",
+            f"If we lock the {currency} {amount_raw} scope for {company}, can we confirm a kickoff date this week?",
         ],
         "offer": (
-            f"Annual plan at INR {amount_raw} with guided onboarding for {company}'s team, "
-            f"automatic attendance, timesheet and activity monitoring, and free setup of payroll-ready reports."
+            f"{product_name} plan at {currency} {amount_raw} with guided onboarding for {company}'s team — "
+            f"{primary_vp}."
         ),
         "likely_objection": (
-            f"\"{competitor} already bundles basic CRM seats\" — {comp_clause}"
+            f"\"{competitor} already covers our basic workflow\" — {comp_clause}"
             if has_comp
-            else f"\"Our managers still track attendance on paper registers\" — {comp_clause}"
+            else f"\"Our team is used to our current manual process\" — {comp_clause}"
         ),
         "opening_line": (
-            f"Thanks for making time, {cust.split()[0]} — I brought a concise {stage} walkthrough tailored to {company}'s field workflow so you and your team can decide in 15 minutes."
+            f"Thanks for making time, {cust.split()[0]} — I brought a concise {stage} walkthrough of {product_name} tailored to {company} so your team can decide in 15 minutes."
         ),
         "checklist": [
-            f"Confirm final seat count and INR {amount_raw} commercial summary",
-            "Demo 30-second voice note to CRM confirmation flow",
+            f"Confirm scope and {currency} {amount_raw} commercial summary for {product_name}",
+            f"Walk through {secondary_vp}",
             f"Address {competitor} comparison openly" if has_comp else "Confirm decision-maker approval timeline",
-            "Lock exact start date for onboarding call",
+            "Lock exact start date for kickoff call",
         ],
     }
 
@@ -766,9 +773,6 @@ _DM_NON_NAME_TOKENS = frozenset(
         "week",
         "month",
         "year",
-        "mera",
-        "mira",
-        "work",
         "inr",
         "rs",
     }
@@ -812,20 +816,67 @@ _DM_TRAILING_STOP_TOKENS = frozenset(
     }
 )
 
-_KNOWN_COMPETITORS_RE = re.compile(
-    r"\b(Competitor\s+[A-Z0-9]+|Zoho(?:\s+CRM)?|Freshsales|Salesforce|LeadSquared|HubSpot|Interakt|"
-    r"Tally|Vyapar|Odoo|Hubstaff|Time\s*Champ|Time\s*Doctor|DeskTime|ActivTrak|We360(?:\.ai)?|"
-    r"EmpMonitor|Teramind|Insightful|Kickidler|Workpuls|Monitask|Trackabi|Clockify|Toggl)\b",
-    re.IGNORECASE,
+_GENERIC_CRM_COMPETITORS: tuple[str, ...] = (
+    r"Competitor\s+[A-Z0-9]+",
+    r"Zoho(?:\s+CRM)?",
+    r"Freshsales",
+    r"Salesforce",
+    r"LeadSquared",
+    r"HubSpot",
+    r"Interakt",
+    r"Tally",
+    r"Vyapar",
+    r"Odoo",
 )
+
+_GENERIC_BARE_CRM_COMPETITORS: tuple[str, ...] = (
+    r"Competitor\s+[A-Z0-9]+",
+    r"Zoho\s+CRM",
+    r"Freshsales",
+    r"Salesforce",
+    r"LeadSquared",
+    r"HubSpot",
+    r"Interakt",
+)
+
+
+def _escape_competitor_name(name: str) -> str:
+    clean = (name or "").strip()
+    if not clean:
+        return ""
+    escaped = re.escape(clean)
+    escaped = re.sub(r"\\ ", r"\\s*", escaped)
+    escaped = re.sub(r"\\\.(ai|io|com|in|co)$", r"(?:\\.\1)?", escaped, flags=re.IGNORECASE)
+    return escaped
+
+
+def _profile_competitor_alts(prof: dict[str, Any]) -> list[str]:
+    comps = prof.get("competitors") or []
+    pats = [_escape_competitor_name(str(c)) for c in comps if str(c).strip()]
+    return sorted({p for p in pats if p}, key=len, reverse=True)
+
+
+def _build_competitor_re(prof: dict[str, Any] | None = None) -> re.Pattern[str]:
+    active = prof if prof is not None else profile_mod.get_profile()
+    alts = list(_GENERIC_CRM_COMPETITORS) + _profile_competitor_alts(active)
+    return re.compile(r"\b(" + "|".join(alts) + r")\b", re.IGNORECASE)
+
+
+def _build_plan_competitor_patterns(prof: dict[str, Any] | None = None) -> list[str]:
+    active = prof if prof is not None else profile_mod.get_profile()
+    prof_alts = _profile_competitor_alts(active)
+    verb_alts = list(_GENERIC_CRM_COMPETITORS) + prof_alts
+    bare_alts = list(_GENERIC_BARE_CRM_COMPETITORS) + prof_alts
+    return [
+        r"(?:talking\s+to|evaluating|speaking\s+with|comparing\s+with|looking\s+at|using|mentioned)\s+("
+        + "|".join(verb_alts)
+        + r")",
+        r"\b(" + "|".join(bare_alts) + r")\b",
+    ]
+
 
 _COMPETITOR_STOPWORDS = frozenset(
     {
-        "mera",
-        "mera.work",
-        "merawork",
-        "mira",
-        "mirawork",
         "us",
         "our",
         "anyone",
@@ -911,10 +962,13 @@ def normalize_decision_maker_name(raw_name: str | None) -> str | None:
     if not name_tokens:
         return None
 
+    self_brand = profile_mod.self_brand_words()
+    non_name_tokens = _DM_NON_NAME_TOKENS | self_brand
+
     first_low = name_tokens[0].lower()
     if (
         len(first_low) < 2
-        or first_low in _DM_NON_NAME_TOKENS
+        or first_low in non_name_tokens
         or first_low in _WEEKDAYS
         or first_low in _INDUSTRY_LABEL_MAP
         or re.fullmatch(_FILLER_TOKEN_CORE, first_low, flags=re.IGNORECASE)
@@ -929,7 +983,7 @@ def normalize_decision_maker_name(raw_name: str | None) -> str | None:
             break
         if (
             len(ex_low) < 2
-            or ex_low in _DM_NON_NAME_TOKENS
+            or ex_low in non_name_tokens
             or ex_low in _WEEKDAYS
             or ex_low in _INDUSTRY_LABEL_MAP
             or re.fullmatch(_FILLER_TOKEN_CORE, ex_low, flags=re.IGNORECASE)
@@ -1054,7 +1108,7 @@ def _extract_decision_maker_name(
 
 
 def _KNOWN_COMP_GUARD(text: str) -> bool:
-    return bool(_KNOWN_COMPETITORS_RE.search(text or ""))
+    return bool(_build_competitor_re().search(text or ""))
 
 
 def _extract_coach_slot_updates(
@@ -1199,10 +1253,14 @@ def _extract_coach_slot_updates(
                 break
 
     # 4. Competitor
-    if re.search(r"\b(no\s+competitor|not\s+evaluating\s+anyone|only\s+looking\s+at\s+(?:us|mera\.work|mera)|none\s+other)\b", low):
+    prof = profile_mod.get_profile()
+    self_brand = profile_mod.self_brand_words(prof)
+    self_brand_alts = "|".join(re.escape(w) for w in sorted(self_brand, key=len, reverse=True) if w)
+    only_us_group = f"(?:us|{self_brand_alts})" if self_brand_alts else "us"
+    if re.search(rf"\b(no\s+competitor|not\s+evaluating\s+anyone|only\s+looking\s+at\s+{only_us_group}|none\s+other)\b", low):
         updates["competitor"] = "none"
     else:
-        comp_m = _KNOWN_COMPETITORS_RE.search(msg)
+        comp_m = _build_competitor_re(prof).search(msg)
         if comp_m:
             updates["competitor"] = comp_m.group(1).strip()
         else:
@@ -1213,12 +1271,12 @@ def _extract_coach_slot_updates(
             )
             if eval_m:
                 cand_comp = eval_m.group(1).strip(" .,;")
-                if cand_comp and cand_comp.lower() not in _COMPETITOR_STOPWORDS:
+                if cand_comp and cand_comp.lower() not in (_COMPETITOR_STOPWORDS | self_brand):
                     updates["competitor"] = cand_comp
             elif last_asked_slot == "competitor" and re.match(r"^(?:no|none|nope|nobody|no\s+one|nothing)[.!?]*$", low):
                 updates["competitor"] = "none"
 
-    # 5. Pain point (explicit pain keywords + monitoring/tracking/covert vocabulary)
+    # 5. Pain point (explicit pain keywords + profile-derived domain vocabulary)
     pain_m = re.search(
         r"\b(?:pain|problem|challenge|issue|struggl\w*|bottleneck|frustrat\w*|losing|tracks?\s+on|manual\w*|stuck\s+with)\b([^.!?]{0,120})",
         msg,
@@ -1230,22 +1288,31 @@ def _extract_coach_slot_updates(
             low,
         )
     )
-    has_monitoring_pain = bool(
+    domain_kws = profile_mod.profile_domain_keywords(prof)
+    domain_kw_alts: list[str] = []
+    for kw in domain_kws:
+        if kw.endswith("ing") and len(kw) >= 7:
+            domain_kw_alts.append(re.escape(kw[:-3]) + r"(?:ing|ed|s)?")
+        elif kw.endswith("s") and len(kw) >= 6:
+            domain_kw_alts.append(re.escape(kw[:-1]) + r"s?")
+        else:
+            domain_kw_alts.append(re.escape(kw))
+    domain_kw_hit = bool(
+        domain_kw_alts and re.search(r"\b(?:" + "|".join(domain_kw_alts) + r")\b", low)
+    )
+    explicit_workflow_pain = bool(
         re.search(
-            r"\bmonitor(?:ing|ed|s)?\s+(?:(?:the|his|her|their|our|remote|field|office)\s+)?(?:employees?|staff|team|work|workers?|productivity|attendance)\b"
-            r"|\btrack(?:ing|ed|s)?\s+(?:(?:the|his|her|their|our|remote|field|office)\s+)?(?:attendance|productivity|work|employees?|staff|field\s+staff)\b"
-            r"|\bwant(?:s|ed|ing)?\s+to\s+(?:basically\s+)?(?:monitor|track|see)\b"
-            r"|\b(?:attendance|timesheets?|productivity|screen(?:\s+monitoring|\s+tracking|\s+activity)?|idle\s+time)\b"
-            r"|\b(?:whatsapp|excel|spreadsheet|paper|missed\s+follow|no\s+visibility|rep\s+updates|erp\s+reporting|slow\s+quoting|manual\s+entry)\b",
+            r"\bwant(?:s|ed|ing)?\s+to\s+(?:basically\s+)?(?:monitor|track|see|automate|reduce|cut|replace|fix|solve|install)\b"
+            r"|\b(?:whatsapp|excel|spreadsheet|paper|missed\s+follow|no\s+visibility|rep\s+updates|erp\s+reporting|slow\s+quoting|manual\s+entry|idle\s+time)\b",
             low,
         )
-        or is_covert_refinement
     )
+    has_domain_pain = bool(explicit_workflow_pain or domain_kw_hit or is_covert_refinement)
     if pain_m:
         snippet = pain_m.group(0).strip(" .,;")
         if len(snippet) >= 6:
             updates["pain"] = snippet[:140]
-    elif has_monitoring_pain:
+    elif has_domain_pain:
         own_words = msg.strip()[:140]
         existing_pain = str(current_slots.get("pain") or "").strip()
         if is_covert_refinement and existing_pain:
@@ -1253,7 +1320,7 @@ def _extract_coach_slot_updates(
                 updates["pain"] = existing_pain[:140]
             else:
                 updates["pain"] = f"{existing_pain.rstrip('. ')}; {own_words}"[:140]
-        else:
+        elif not existing_pain or explicit_workflow_pain or is_covert_refinement:
             updates["pain"] = own_words
 
     # 6. Next step
@@ -1751,12 +1818,15 @@ def _build_local_human_ack(
         else:
             fact_bits.append(f"evaluating {comp_val}")
     if slot_updates.get("pain"):
+        prof_ack = profile_mod.get_profile()
         if any(k in low_msg for k in ("covert", "discreet", "secret", "hide", "don't want", "dont want")):
-            fact_bits.append("discreet monitoring is a clear requirement")
-        elif "productivity" in low_msg:
-            fact_bits.append("workforce productivity is the main driver")
+            fact_bits.append("discreet rollout is a clear requirement")
         else:
-            fact_bits.append("employee monitoring is the core need")
+            short_cat = (prof_ack.get("category") or "").split("—")[0].split("-")[0].strip()
+            if short_cat and len(short_cat) <= 45:
+                fact_bits.append(f"{short_cat} is the core need")
+            else:
+                fact_bits.append(f"{prof_ack['product_name']} addresses the core need")
     if slot_updates.get("next_step"):
         fact_bits.append("follow-up plan locked in")
 
@@ -1918,20 +1988,25 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
             reply = f"{intro}{proof_note} Ready to book {best_win}?"
             next_q = None
 
+    prof = profile_mod.get_profile()
+    product_name = prof["product_name"]
+    value_props = prof.get("value_props") or []
+    lead_vp = value_props[0] if value_props else (prof.get("one_liner") or f"{product_name}'s core workflow")
+
     talking_points: list[str] = [
         f"Call during {best_win} with a tight 15-minute agenda.",
     ]
     if first_proof:
         talking_points.append(
-            f"Cite {first_proof.get('company')} using Mera.work for team tracking."
+            f"Cite {first_proof.get('company')} using {product_name}."
         )
     if has_comp:
         talking_points.append(
-            f"Beat {comp_competitor} on automatic attendance and activity reports."
+            f"Differentiate {product_name} vs {comp_competitor}: {lead_vp}."
         )
     else:
         talking_points.append(
-            "Highlight automatic attendance and timesheets with zero manual follow-up."
+            f"Highlight {lead_vp}."
         )
 
     summary_parts = [
@@ -1946,7 +2021,7 @@ def _local_extract_coach(prompt: str) -> dict[str, Any]:
 
     first_name = cust_display.split()[0] if cust_display and not is_blank else "there"
     opening_line = (
-        f"Hi {first_name}, brought a quick Mera.work walkthrough for {comp_display}."
+        f"Hi {first_name}, brought a quick {product_name} walkthrough for {comp_display}."
     )
 
     clamped_tps = [clamp_text(tp, 140) for tp in talking_points if clamp_text(tp, 140)][:3]
